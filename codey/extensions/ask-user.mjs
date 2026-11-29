@@ -68,16 +68,41 @@ export function customQuestionAnswer(value) {
 	return plain(value, 240) ? { kind: "custom", text: value.trim() } : undefined;
 }
 
+const nativeQuestionPrefix = "codey.ask_user.v1:";
+const questionTimeout = 120_000;
+
+export const nativeQuestionUI = (ctx) =>
+	ctx.mode === "rpc" && process.env.CODEY_NATIVE_QUESTION_UI === "1";
+
+const hasQuestionUI = (ctx) => nativeQuestionUI(ctx) || (ctx.mode === "tui" && ctx.hasUI);
+
+function nativeAnswer(question, value) {
+	if (typeof value !== "string" || value.length > 1500) return;
+	const answer = JSON.parse(value);
+	if (!object(answer) || Object.keys(answer).length !== 1) return;
+	if (question.options.some(({ id }) => id === answer.optionId)) return { kind: "option", optionId: answer.optionId };
+	return customQuestionAnswer(answer.custom);
+}
+
 let active = false;
 
 export async function presentQuestion(question, ctx, signal) {
 	if (signal?.aborted) return { status: "cancelled" };
-	if (ctx.mode !== "tui" || !ctx.hasUI) return { status: "waiting", text: questionAsText(question) };
+	if (!hasQuestionUI(ctx)) return { status: "waiting", text: questionAsText(question) };
 	if (active) return { status: "busy" };
 	active = true;
-	const deadline = AbortSignal.timeout(120_000);
+	const deadline = AbortSignal.timeout(questionTimeout);
 	const options = { signal: signal ? AbortSignal.any([signal, deadline]) : deadline, blockedKind: "question" };
 	try {
+		if (nativeQuestionUI(ctx)) {
+			const value = await ctx.ui.select(
+				nativeQuestionPrefix + JSON.stringify(question),
+				question.options.map(({ id }) => id),
+				{ ...options, timeout: questionTimeout },
+			);
+			const answer = options.signal.aborted ? undefined : nativeAnswer(question, value);
+			return answer ? { status: "answered", questionId: question.id, answer } : { status: "cancelled" };
+		}
 		const choices = questionLines(question);
 		const custom = "Write a custom answer";
 		const selected = await ctx.ui.select(`Question from the model\n${question.question}`, ["Cancel question", ...choices, custom], options);
@@ -107,7 +132,7 @@ export async function presentQuestion(question, ctx, signal) {
 
 export function registerAskUser(pi, {
 	present = (question, signal, ctx) => presentQuestion(question, ctx, signal),
-	canPresent = (ctx) => ctx.mode === "tui" && ctx.hasUI,
+	canPresent = hasQuestionUI,
 	onText = (message, text, ctx) => {
 		if (ctx.mode === "tui" && ctx.hasUI) {
 			try { ctx.ui.notify(text, "warning"); } catch { /* The TUI may already be closing. */ }
