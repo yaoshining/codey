@@ -13,11 +13,15 @@ import worktree from "./extensions/worktree.mjs";
 import { runWorktree } from "./worktree.mjs";
 
 const args = process.argv.slice(2);
+// Y3 also supplies an inert RPC launch for older Codey versions that do not recognize the probe.
+const passiveSpeedProbe = ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "--no-mcp", "--no-approve", "--offline"];
 if (args.length === 1 && args[0] === "--pi-version") {
 	console.log(VERSION);
 } else if (args.length === 1 && args[0] === "--codey-version") {
 	console.log(branding.version);
-} else if (args.length === 1 && args[0] === "--codex-speed-capabilities") {
+} else if (args[0] === "--codex-speed-capabilities" &&
+	(args.length === 1 || (args.length === passiveSpeedProbe.length + 1 &&
+		passiveSpeedProbe.every((arg, index) => arg === args[index + 1])))) {
 	console.log(JSON.stringify(await codexSpeedCatalog()));
 } else if (args[0] === "worktree") {
 	await runWorktree(args.slice(1), () => launch([]));

@@ -94,7 +94,9 @@ with tempfile.TemporaryDirectory(prefix="codey-speed-") as temp:
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "CODEY_SPEED_RECORD": str(root / "requests")}
     os.environ["CODEY_SPEED_RECORD"] = env["CODEY_SPEED_RECORD"]
     binary = sys.argv[1] if len(sys.argv) > 1 else str(repo / "codey/bin/codey")
-    catalog = subprocess.check_output([binary, "--codex-speed-capabilities"], cwd=workspace, env=env)
+    passive = ["--codex-speed-capabilities", "--mode", "rpc", "--no-session", "--no-extensions",
+               "--no-tools", "--no-mcp", "--no-approve", "--offline"]
+    catalog = subprocess.check_output([binary, *passive], cwd=workspace, env=env)
     assert json.loads(catalog)["models"][model] == ["priority", "ultrafast"]
     assert token not in catalog.decode()
     original = auth.read_text()
