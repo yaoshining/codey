@@ -149,7 +149,55 @@ def run(binary):
             client.until(lambda frame: frame.get("type") == "agent_end")
             assert not any(frame.get("type") == "extension_ui_request" and frame.get("method") in ("input", "select") for frame in client.seen)
         assert len(Model.requests) == before + 6 and not list(project.iterdir())
-    print("PASS: terminal and Plan questions, confirmed choices and custom answers, cancellation, batch and validation guards, print and RPC text fallback.")
+        def dialog(client):
+            request = client.until(lambda frame: frame.get("type") == "extension_ui_request" and
+                                   frame.get("title", "").startswith("codey.ask_user.v1:"))
+            assert request["method"] == "select" and request["options"] == ["markdown", "json"], request
+            assert request["timeout"] == 120_000
+            data = json.loads(request["title"].split(":", 1)[1])
+            assert data["id"] == QUESTION["id"] and data["question"] == QUESTION["question"]
+            return request["id"]
+
+        def start(client, message, request_id):
+            client.send({"id": request_id, "type": "prompt", "message": message})
+            return dialog(client)
+
+        def finish(client, text, plan, request_id):
+            if plan:
+                client.until(lambda frame: frame.get("type") == "entry_appended" and
+                             text in frame.get("entry", {}).get("data", {}).get("text", ""))
+                client.until(lambda frame: frame.get("type") == "response" and frame.get("id") == request_id)
+            else:
+                if text != "Question canceled.":
+                    client.until(lambda frame: frame.get("type") == "message_end" and text in str(frame))
+                client.until(lambda frame: frame.get("type") == "agent_end")
+
+        for plan in (False, True):
+            native_env = {**env, "CODEY_NATIVE_QUESTION_UI": "1"}
+            with rpc(binary, [*flags, "--mode", "rpc"], project, native_env) as client:
+                prompt = "/plan option fixture" if plan else "option fixture"
+                before = len(Model.requests)
+                first = start(client, prompt, "first")
+                assert len(Model.requests) == before + 1
+                client.send({"type": "extension_ui_response", "id": first, "value": '{"optionId":"markdown"}'})
+                finish(client, "OPTION_ANSWER_CONFIRMED", plan, "first")
+                assert len(Model.requests) == before + 2
+
+                second = start(client, "cancel fixture", "second")
+                assert second != first
+                client.send({"type": "extension_ui_response", "id": second, "cancelled": True})
+                finish(client, "Question canceled.", plan, "second")
+                assert len(Model.requests) == before + 3
+
+                third = start(client, "custom fixture", "third")
+                assert third not in (first, second)
+                client.send({"type": "extension_ui_response", "id": second, "value": '{"optionId":"markdown"}'})
+                client.send({"type": "extension_ui_response", "id": third, "value": '{"custom":"CSV please"}'})
+                finish(client, "CUSTOM_ANSWER_CONFIRMED", plan, "third")
+                assert len(Model.requests) == before + 5
+        assert not list(project.iterdir())
+
+    print("PASS: terminal and Plan questions, confirmed choices and custom answers, cancellation, batch and validation guards, print and RPC text fallback, and native RPC questions in chat and Plan.")
 
 
 if __name__ == "__main__":
