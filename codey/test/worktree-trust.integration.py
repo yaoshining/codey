@@ -24,7 +24,7 @@ def main(binary):
         home.mkdir()
         agent.mkdir()
         env = {"HOME": str(home), "PATH": os.environ["PATH"], "CODEY_CODING_AGENT_DIR": str(agent)}
-        source, checkout = root / "source", root / "checkout"
+        source, checkout = root / "source", root / "checkout 测试"
         source.mkdir()
         git(source, "init", "-q")
         git(source, "commit", "-q", "--allow-empty", "-m", "Fixture")

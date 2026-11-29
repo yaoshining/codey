@@ -58,7 +58,7 @@ function checkoutIdentity(cwd) {
 
 function confirmation(id, cwd) {
 	return new Promise((finish) => {
-		let input = "";
+		let input = Buffer.alloc(0);
 		const settle = (allowed) => {
 			clearTimeout(timer);
 			process.stdin.pause();
@@ -77,11 +77,12 @@ function confirmation(id, cwd) {
 		};
 		const ended = () => settle(false);
 		const read = (chunk) => {
-			input += chunk.toString("utf8");
-			if (input.length > 8192) return settle(false);
-			if (!input.includes("\n")) return;
+			const bytes = Buffer.from(chunk);
+			if (input.length + bytes.length > 8192) return settle(false);
+			input = Buffer.concat([input, bytes]);
+			if (!input.includes(10)) return;
 			try {
-				const response = JSON.parse(input);
+				const response = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(input));
 				settle(response?.type === "codey_worktree_trust_response" && response.version === version &&
 					response.id === id && response.cwd === cwd && response.allow === true);
 			} catch {
