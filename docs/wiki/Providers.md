@@ -84,3 +84,11 @@ HTTP 支持标准 RFC1918 私网 IPv4、IPv6 ULA、回环和普通主机名，�
 - **`401` 或 `403`**：确认用的是网关密钥，并允许访问所选模型。
 - **`404`**：核对 Base URL、协议及别名。不要把完整请求路径填成 Base URL。
 - **TLS 错误**：核对证书链和主机名。MCP 专用证书设置只适用于 MCP 服务。 [MCP 证书](MCP.md)
+
+## ChatGPT 登录模型的速度
+
+在 Y3 的 Codey 模型面板中，部分 `openai-codex` 模型可选 **Standard**、**Fast** 和 **Ultrafast**。速度和思考档位独立。Standard 省略速度参数。Fast 与 Ultrafast 可能使用更多 ChatGPT 额度，菜单里的选项只表示该模型有公开支持，账号、组织和地区资格由服务端决定。回复旁的提示会区分后端确认、降档和未确认；拒绝不会重试成 Standard。
+
+此功能只用于原生 ChatGPT OAuth 和 Codey 的默认 Codex 服务地址。OpenAI API Key、自定义网关和 Auto 的 Supervised 回退继续用原有行为。可在普通 Codey 终端用 `/codey-service-tier priority` 或 `/codey-service-tier ultrafast` 请求下一轮速度，用 `/codey-service-tier default` 清除已选档位。
+
+[OpenAI 的 Codex 速度和账号资格说明](https://developers.openai.com/codex/agent-configuration/speed)

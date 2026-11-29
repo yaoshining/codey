@@ -3,6 +3,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { THINKING_LEVEL_OPTIONS } from "../../../packages/coding-agent/src/core/defaults.ts";
 import { toJsonEvent } from "../../../packages/coding-agent/src/modes/json-event.ts";
 import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/jsonl.ts";
+import { codexSpeedTiers, codexSpeedVersion, createCodexSpeed } from "../../extensions/codex-speed.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
 import { SandboxRpcResumeError, sandboxRpcSessions } from "./rpc-sessions.mjs";
@@ -12,7 +13,7 @@ const maxOutput = 16 * 1024 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const extraFields = new Map([
 	["prompt", ["message", "streamingBehavior"]], ["set_model", ["provider", "modelId"]],
-	["set_thinking_level", ["level"]], ["set_session_name", ["name"]],
+	["set_thinking_level", ["level"]], ["set_codey_service_tier", ["tier"]], ["set_session_name", ["name"]],
 	["switch_session", ["sessionPath"]], ["get_entries", ["since"]],
 ]);
 const commands = new Set([
@@ -24,14 +25,17 @@ export const nativeAutoVersion = 1;
 
 export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephemeral, model, createSession, wireWrite, nativeAuto }) {
 	const open = sandboxRpcSessions(home, workspace, ephemeral, nativeAuto);
-	let session, unsubscribe, release, turn, mutation, closing = false;
+	let session, speed, unsubscribe, release, turn, mutation, closing = false;
 
 	async function replace(path, selected) {
 		if (session?.sessionFile && session.sessionFile === path) return;
 		const file = open(path);
 		let next;
+		const nextSpeed = nativeAuto && createCodexSpeed({
+			notify: (message, level) => output({ type: "codey_service_tier", message, level }),
+		});
 		try {
-			next = (await createSession(file.manager, selected)).session;
+			next = (await createSession(file.manager, selected, nextSpeed)).session;
 		} catch (error) {
 			file.release();
 			throw error;
@@ -40,6 +44,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		session?.dispose();
 		release?.();
 		session = next;
+		speed = nextSpeed;
 		release = file.release;
 		unsubscribe = session.subscribe((event) => {
 			try {
@@ -103,10 +108,11 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					steeringMode: session.steeringMode, followUpMode: session.followUpMode,
 					messageCount: session.messages.length, pendingMessageCount: 0,
 					...(nativeAuto ? { codeyNativeAuto: { version: nativeAutoVersion, backend: "seatbelt",
-						policy: "workspace-write", workspace, toolsEnabled: nativeAuto.toolsEnabled } } : {}),
+						policy: "workspace-write", workspace, toolsEnabled: nativeAuto.toolsEnabled },
+						codeyServiceTierVersion: codexSpeedVersion } : {}),
 				};
 			case "get_commands": return { commands: [] };
-			case "get_available_models": return { models: runtime.getAvailableSnapshot().map(wireModel) };
+			case "get_available_models": return { models: runtime.getAvailableSnapshot().map((model) => wireModel(model, nativeAuto && runtime.isUsingOAuth(model.provider))) };
 			case "get_available_thinking_levels": return { levels: session.getAvailableThinkingLevels() };
 			case "get_messages": return { messages: session.messages };
 			case "get_last_assistant_text": return { text: session.getLastAssistantText() };
@@ -155,6 +161,12 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 				const selected = runtime.getAvailableSnapshot().find((item) => item.provider === provider && item.id === modelId);
 				if (!selected) throw new Error("Model is not in the sandbox catalog.");
 				return mutate(async () => { await session.setModel(selected); return wireModel(selected); });
+			}
+			case "set_codey_service_tier": {
+				if (!speed) throw new Error("Codey speed is unavailable in this RPC mode.");
+				const model = selectedModel();
+				speed.choose(request.tier, model, model && runtime.isUsingOAuth(model.provider));
+				return { requested: request.tier };
 			}
 			case "set_thinking_level":
 				if (!THINKING_LEVEL_OPTIONS.includes(request.level)) throw new Error("Invalid thinking level.");
@@ -228,7 +240,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 	}
 }
 
-function wireModel(model) {
+function wireModel(model, usingOAuth) {
 	if (!model) return undefined;
 	// Configured model headers and endpoint URLs can include host credentials.
 	const { id, provider, name, api, input, reasoning, contextWindow, maxTokens, cost } = model;
@@ -236,7 +248,11 @@ function wireModel(model) {
 	const thinkingLevelMap = supported && Object.fromEntries(
 		THINKING_LEVEL_OPTIONS.map((level) => [level, supported.includes(level) ? level : null]),
 	);
-	return { id, provider, name, api, input, reasoning, contextWindow, maxTokens, cost, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+	const tiers = codexSpeedTiers(model, usingOAuth);
+	return { id, provider, name, api, input, reasoning, contextWindow, maxTokens, cost,
+		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+		...(tiers.length ? { codeyServiceTierOptions: tiers } : {}),
+	};
 }
 
 function stringField(value, field, limit = 512) {
