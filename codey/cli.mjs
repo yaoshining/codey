@@ -4,6 +4,7 @@ import { VERSION } from "../packages/coding-agent/src/config.ts";
 import { main } from "../packages/coding-agent/src/main.ts";
 import { branding } from "./branding.mjs";
 import askUser from "./extensions/ask-user.mjs";
+import codexSpeed, { codexSpeedCatalog } from "./extensions/codex-speed.mjs";
 import { codeyMcp } from "./extensions/mcp-ca.mjs";
 import plan from "./extensions/plan.mjs";
 import customProviders from "./extensions/provider-ui.mjs";
@@ -16,6 +17,8 @@ if (args.length === 1 && args[0] === "--pi-version") {
 	console.log(VERSION);
 } else if (args.length === 1 && args[0] === "--codey-version") {
 	console.log(branding.version);
+} else if (args.length === 1 && args[0] === "--codex-speed-capabilities") {
+	console.log(JSON.stringify(await codexSpeedCatalog()));
 } else if (args[0] === "worktree") {
 	await runWorktree(args.slice(1), () => launch([]));
 } else {
@@ -28,6 +31,7 @@ async function launch(args) {
 		branding,
 		extensionFactories: [
 			{ name: "codey-ask-user", factory: askUser, builtin: true },
+			{ name: "codey-codex-speed", factory: codexSpeed, builtin: true },
 			{ name: "codey-plan", factory: plan, builtin: true },
 			{ name: "mcp", factory: codeyMcp, builtin: true, replaceable: true },
 			{ name: "codey-provider", factory: customProviders, builtin: true, replaceable: true },

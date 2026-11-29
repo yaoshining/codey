@@ -6,13 +6,16 @@ import { cancelledQuestionMessage, customQuestionAnswer, questionLines, register
 
 const finalizedText = new WeakMap();
 
-export async function sandboxQuestionExtensions(cwd, enabled, present, canPresent) {
+export async function sandboxQuestionExtensions(cwd, enabled, present, canPresent, codexSpeed) {
 	const runtime = createExtensionRuntime();
 	const extensions = enabled ? [await loadExtensionFromFactory((pi) => registerAskUser(pi, {
 		present,
 		canPresent,
 		onText: (message, text) => finalizedText.set(message, { text, index: message.content.length }),
 	}), cwd, createEventBus(), runtime, "<codey:sandbox-questions>")] : [];
+	if (codexSpeed) extensions.push(await loadExtensionFromFactory(
+		codexSpeed.activate, cwd, createEventBus(), runtime, "<codey:codex-speed>",
+	));
 	return { extensions, errors: [], runtime };
 }
 
