@@ -58,9 +58,9 @@ codey worktree delete <id>
 
 ### Y3 原生 Codey worktree
 
-支持启动信任协议的 Y3 与 Codey 搭配时，未决定的 worktree 会在首条请求前显示信任选择。**Trust for this launch** 允许当前 Codey 进程加载该 worktree 的项目设置、扩展、技能、提示词和 MCP。**Continue without trust**、取消和超时保持限制。这次选择只用于当前启动。Codey 会复核目标，已有拒绝和 `--no-approve` 优先。
+支持启动信任协议的 Linux 或 macOS 主机上，Y3 与 Codey 搭配时，未决定的 worktree 会在首条请求前显示信任选择。**Trust for this launch** 允许当前 Codey 进程加载该 worktree 的项目设置、扩展、技能、提示词和 MCP。**Continue without trust**、取消和超时保持限制。这次选择只用于当前启动。Codey 会复核目标，已有拒绝和 `--no-approve` 优先。
 
-若 Y3 保存了此 worktree 的创建记录，Codey 会交叉核对 Git 的 worktree 登记。原仓库已明确可信时，该 worktree 可沿用决定，信任表无需新增条目。受管环境、委派线程和原生 Auto 沿用各自的启动路径。旧版组合继续使用现有信任行为。[Y3 接入](https://github.com/yaoshining/y3code/pull/14)
+若 Y3 保存了此 worktree 的创建记录，Codey 会交叉核对 Git 的 worktree 登记。原仓库已明确可信时，该 worktree 可沿用决定，信任表无需新增条目。受管环境、委派线程和原生 Auto 沿用各自的启动路径。旧版组合继续使用现有信任行为。[Y3 接入](https://github.com/yaoshining/y3code/pull/15)
 
 ### T3 的 ACP Local command
 
