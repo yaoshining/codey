@@ -56,6 +56,12 @@ codey worktree delete <id>
 
 普通 Codey 和原生 Codey RPC 的 `tool_search` 搜索尚未加载的工具。按工具名查询时，结果会标明已加载的延迟工具，例如 `watch_pull_request`。同一次搜索也可能加载其他相关工具。如果工具既不在搜索结果里，也不在当前工具清单里，请检查客户端是否向当前会话提供了它。
 
+### Y3 原生 Codey worktree
+
+支持启动信任协议的 Y3 与 Codey 搭配时，未决定的 worktree 会在首条请求前显示信任选择。**Trust for this launch** 允许当前 Codey 进程加载该 worktree 的项目设置、扩展、技能、提示词和 MCP。**Continue without trust**、取消和超时保持限制。这次选择只用于当前启动。Codey 会复核目标，已有拒绝和 `--no-approve` 优先。
+
+若 Y3 保存了此 worktree 的创建记录，Codey 会交叉核对 Git 的 worktree 登记。原仓库已明确可信时，该 worktree 可沿用决定，信任表无需新增条目。受管环境、委派线程和原生 Auto 沿用各自的启动路径。旧版组合继续使用现有信任行为。[Y3 接入](https://github.com/yaoshining/y3code/pull/14)
+
 ### T3 的 ACP Local command
 
 在运行 T3 服务的 Mac 上，添加 **ACP Provider → Local command**。在 **Executable** 填 `codey` 的绝对路径，例如 `/Users/yourname/.local/bin/codey`。在 **Arguments** 中分两行填 `acp` 和 `--sandbox=workspace-write`。先在普通 Codey 用 `/login` 配好模型，再回 T3 新建一条使用此 ACP provider 的空白聊天。T3 服务的 PATH 需要包含 Node.js。
