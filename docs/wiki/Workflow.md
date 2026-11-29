@@ -54,6 +54,8 @@ codey worktree delete <id>
 
 沙箱支持模型选择、文本对话、流式响应、取消和同工作区恢复。T3 的审批交互、浏览器、附件、服务档位、扩展和跨工作区恢复目前不可用。[沙箱 RPC 边界](Sandbox.md#macos-沙箱-rpc-与-t3)
 
+普通 Codey 和原生 Codey RPC 的 `tool_search` 搜索尚未加载的工具。按工具名查询时，结果会标明已加载的延迟工具，例如 `watch_pull_request`。同一次搜索也可能加载其他相关工具。如果工具既不在搜索结果里，也不在当前工具清单里，请检查客户端是否向当前会话提供了它。
+
 ### T3 的 ACP Local command
 
 在运行 T3 服务的 Mac 上，添加 **ACP Provider → Local command**。在 **Executable** 填 `codey` 的绝对路径，例如 `/Users/yourname/.local/bin/codey`。在 **Arguments** 中分两行填 `acp` 和 `--sandbox=workspace-write`。先在普通 Codey 用 `/login` 配好模型，再回 T3 新建一条使用此 ACP provider 的空白聊天。T3 服务的 PATH 需要包含 Node.js。
