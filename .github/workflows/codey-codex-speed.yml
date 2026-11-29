@@ -14,11 +14,11 @@ jobs:
       matrix:
         fixture: [codex-speed, native-auto, rpc]
     env:
-      REVISION: 6bd886b27f92d21c6b9410fd9cead64259dcaee0
+      REVISION: 2d9acd3f2a5890453cc331a8ad56f66cea7d6412
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 6bd886b27f92d21c6b9410fd9cead64259dcaee0
+          ref: 2d9acd3f2a5890453cc331a8ad56f66cea7d6412
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
