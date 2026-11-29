@@ -1,0 +1,32 @@
+name: Compare Auto PR model catalog baseline
+on:
+  push:
+    branches: [verify/native-auto-codey-model-baseline]
+permissions:
+  contents: read
+jobs:
+  ai-model-catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: main
+            ref: f6cc0b5239f7f959001d4ec616b61ac78709ac23
+          - name: auto
+            ref: c2c146fd3a7ef4c1d044a1404afaa62d947a88a3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Compare the unchanged upstream model-catalog tests
+        working-directory: packages/ai
+        run: ../../node_modules/.bin/vitest run test/baseten-models.test.ts test/images-models.test.ts test/qwen-token-plan-models.test.ts
