@@ -15,26 +15,36 @@ import { runWorktree } from "./worktree.mjs";
 
 const args = process.argv.slice(2);
 // Y3 also supplies an inert RPC launch for older Codey versions that do not recognize the probe.
-const passiveSpeedProbe = ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "--no-mcp", "--no-approve", "--offline"];
+const passiveRpcProbe = ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "--no-mcp", "--no-approve", "--offline"];
 if (args.length === 1 && args[0] === "--pi-version") {
 	console.log(VERSION);
 } else if (args.length === 1 && args[0] === "--codey-version") {
 	console.log(branding.version);
 } else if (args[0] === "--codex-speed-capabilities" &&
-	(args.length === 1 || (args.length === passiveSpeedProbe.length + 1 &&
-		passiveSpeedProbe.every((arg, index) => arg === args[index + 1])))) {
+	(args.length === 1 || (args.length === passiveRpcProbe.length + 1 &&
+		passiveRpcProbe.every((arg, index) => arg === args[index + 1])))) {
 	console.log(JSON.stringify(await codexSpeedCatalog()));
+} else if (args[0] === "--codey-worktree-trust-capabilities" &&
+	args.length === passiveRpcProbe.length + 1 &&
+	passiveRpcProbe.every((arg, index) => arg === args[index + 1])) {
+	const { worktreeTrustCapability } = await import("./worktree-trust.mjs");
+	console.log(JSON.stringify(worktreeTrustCapability));
+} else if (args[0] === "--codey-worktree-trust" && args.length >= 4) {
+	const { prepareWorktreeTrust } = await import("./worktree-trust.mjs");
+	const prepared = await prepareWorktreeTrust(args[1], args.slice(2));
+	await launch(prepared.args, prepared.factory);
 } else if (args[0] === "worktree") {
 	await runWorktree(args.slice(1), () => launch([]));
 } else {
 	await launch(args);
 }
 
-async function launch(args) {
+async function launch(args, projectTrustFactory) {
 	setupCli();
 	await main(args, {
 		branding,
 		extensionFactories: [
+			...(projectTrustFactory ? [{ name: "codey-worktree-trust", factory: projectTrustFactory, hidden: true }] : []),
 			{ name: "codey-ask-user", factory: askUser, builtin: true },
 			{ name: "codey-codex-speed", factory: codexSpeed, builtin: true },
 			{ name: "codey-plan", factory: plan, builtin: true },
