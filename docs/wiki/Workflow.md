@@ -20,6 +20,25 @@ Plan 的模型请求仅提供工作区目录浏览与小型文本文件读取。
 
 首版仅支持普通 Codey 交互终端。T3/Y3Code、ACP、Pi RPC、打印／JSON、macOS Seatbelt 终端和 Linux Docker 沙箱均未接入。普通终端的 Plan 工具限制针对模型，进程内已安装的可信扩展仍由普通 Codey 加载。
 
+## 执行中的任务清单
+
+普通 Codey 执行时，模型可以用 `update_plan` 更新多步任务的进度。终端会随工具执行显示清单。每次提交完整列表，其中最多一项为 `in_progress`。空列表会清除当前清单。更新只报告进度，沿用当前执行权限，也不写项目文件。此工具不依赖 `/plan`。
+
+普通 Codey RPC 和 macOS 原生 Auto RPC 都通过成功的 `tool_execution_end` 发送快照。宿主应只接收 `toolName: "update_plan"`、`isError: false`、没有 `parentToolCallId` 且有当前活跃回合的事件，从 `result.details.codeyTaskList` 读取数据。例如：
+
+```json
+{
+  "version": 1,
+  "explanation": "已检查输入",
+  "plan": [
+    {"step": "检查输入", "status": "completed"},
+    {"step": "实现并验证", "status": "in_progress"}
+  ]
+}
+```
+
+版本 1 的状态为 `pending`、`in_progress` 和 `completed`。`explanation` 可省略。宿主应验证版本和字段，再用最新快照替换同一回合的 `todo_list`。使用自己的会话与回合 ID 关联，由 `toolCallId` 去重。忽略无效版本、未完成工具事件和回合外或历史回放的数据。模型输出的聊天文本和工具参数都不是快照。Y3 的任务清单界面接线另行交付。
+
 ## 审查改动
 
 | 命令 | 范围 |
