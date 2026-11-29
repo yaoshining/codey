@@ -20,8 +20,10 @@ const commands = new Set([
 	"abort", "clear_queue", "new_session", "get_messages", "get_last_assistant_text", "get_session_stats",
 ]);
 
-export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephemeral, model, createSession, wireWrite }) {
-	const open = sandboxRpcSessions(home, workspace, ephemeral);
+export const nativeAutoVersion = 1;
+
+export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephemeral, model, createSession, wireWrite, nativeAuto }) {
+	const open = sandboxRpcSessions(home, workspace, ephemeral, nativeAuto);
 	let session, unsubscribe, release, turn, mutation, closing = false;
 
 	async function replace(path, selected) {
@@ -100,6 +102,8 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					isStreaming: Boolean(turn) || session.isStreaming, isCompacting: false, autoCompactionEnabled: false,
 					steeringMode: session.steeringMode, followUpMode: session.followUpMode,
 					messageCount: session.messages.length, pendingMessageCount: 0,
+					...(nativeAuto ? { codeyNativeAuto: { version: nativeAutoVersion, backend: "seatbelt",
+						policy: "workspace-write", workspace, toolsEnabled: nativeAuto.toolsEnabled } } : {}),
 				};
 			case "get_commands": return { commands: [] };
 			case "get_available_models": return { models: runtime.getAvailableSnapshot().map(wireModel) };

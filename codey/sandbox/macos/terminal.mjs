@@ -10,6 +10,7 @@ import { createAgentSession } from "../../../packages/coding-agent/src/core/sdk.
 import { SessionManager } from "../../../packages/coding-agent/src/core/session-manager.ts";
 import { SettingsManager } from "../../../packages/coding-agent/src/core/settings-manager.ts";
 import { takeOverStdout } from "../../../packages/coding-agent/src/core/output-guard.ts";
+import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/jsonl.ts";
 import { styleInfo, styleReviewMarker } from "../../branding.mjs";
 import { askUserTool } from "../../extensions/ask-user.mjs";
 import { reviewSystemPrompt } from "../../extensions/review.mjs";
@@ -19,13 +20,14 @@ import { hostModel } from "./host-model.mjs";
 import { httpsReadTool } from "./https-read.mjs";
 import { projectDomains } from "./project-domains.mjs";
 import { finalizedQuestionText, sandboxQuestionExtensions, terminalQuestion } from "./questions.mjs";
-import { openSeatbelt } from "./seatbelt.mjs";
-import { runSandboxRpc } from "./rpc.mjs";
+import { openSeatbelt, SeatbeltUnavailableError, validateWorkspaceRoots } from "./seatbelt.mjs";
+import { nativeAutoVersion, runSandboxRpc } from "./rpc.mjs";
 import { toolDefinitions } from "./tools.mjs";
 import { worktreeMenu } from "./worktree-menu.mjs";
 
 const help = `Usage: codey --sandbox workspace-write [--workspace <directory>] [--provider <name> --model <id>]
        codey --sandbox workspace-write --mode rpc [--workspace <directory>] [--no-session]
+       codey --sandbox workspace-write --mode rpc --native-auto [--workspace <directory>]
        codey --sandbox workspace-write [--workspace <directory>] --list-domains
        codey --sandbox workspace-write [--workspace <directory>] --allow-domain <hostname>
        codey --sandbox workspace-write [--workspace <directory>] --remove-domain <hostname>
@@ -89,6 +91,7 @@ async function launch() {
 		options: {
 			sandbox: { type: "string" },
 			"acp-permissions": { type: "boolean" },
+			"native-auto": { type: "boolean" },
 			workspace: { type: "string" },
 			mode: { type: "string" },
 			session: { type: "string" },
@@ -119,7 +122,11 @@ async function launch() {
 	const permissionCeiling = acp && (values.sandbox === "read-only" || values["acp-permissions"]) ? values.sandbox : undefined;
 	if (values.help) return console.log(help);
 	const rpc = values.mode === "rpc";
+	const nativeAuto = values["native-auto"];
 	if (values.mode !== undefined && !rpc) throw new Error("Only --mode rpc is supported with workspace-write.");
+	if (nativeAuto && (!rpc || values.extension !== undefined)) {
+		throw new Error("--native-auto requires sandbox RPC without injected extensions.");
+	}
 	const rpcOnly = ["session", "no-session", "no-tools", "no-extensions", "no-approve", "offline", "extension"];
 	if (!rpc && rpcOnly.some((flag) => values[flag] !== undefined)) throw new Error("RPC launch options require --mode rpc.");
 	if (values.session !== undefined && values["no-session"]) throw new Error("Choose a saved sandbox session or --no-session.");
@@ -129,6 +136,12 @@ async function launch() {
 	}
 	const wireWrite = rpc || acp ? process.stdout.write.bind(process.stdout) : undefined;
 	if (rpc || acp) takeOverStdout();
+	function reportUnavailable(error) {
+		console.error(`Codey native Auto: ${display(error.message)} No prompt or tool was run.`);
+		wireWrite(serializeJsonLine({ type: "codey_native_auto_unavailable", version: nativeAutoVersion,
+			reason: "seatbelt_unavailable" }));
+		process.exitCode = 78;
+	}
 	const management = [values["list-domains"], values["allow-domain"], values["remove-domain"]]
 		.filter((value) => value !== undefined).length;
 	if (management > 1 || (management && (rpc || values.provider !== undefined || values.model !== undefined))) {
@@ -148,7 +161,20 @@ async function launch() {
 		}
 		return;
 	}
-	if (process.platform !== "darwin") throw new Error(`${values.sandbox} requires macOS Seatbelt. No tool was run.`);
+	let nativeWorkspace;
+	if (nativeAuto) {
+		if (Boolean(values.provider) !== Boolean(values.model)) throw new Error("Specify --provider and --model together.");
+		nativeWorkspace = realpathSync(resolve(values.workspace ?? process.cwd()));
+		if (!lstatSync(nativeWorkspace).isDirectory()) throw new Error("The workspace must be a directory.");
+	}
+	if (process.platform !== "darwin") {
+		const error = new Error(`${values.sandbox} requires macOS Seatbelt.`);
+		if (nativeAuto && values.session === undefined) {
+			validateWorkspaceRoots(nativeWorkspace, realpathSync(homedir()));
+			return reportUnavailable(error);
+		}
+		throw new Error(`${error.message} No tool was run.`);
+	}
 	if (!rpc && !acp && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error("An interactive Codey terminal is required. Use --mode rpc for JSONL.");
 	if (Boolean(values.provider) !== Boolean(values.model)) throw new Error("Specify --provider and --model together.");
 
@@ -167,7 +193,7 @@ async function launch() {
 	async function prepare(metadataOnly, signal) {
 		let workspace;
 		if (!metadataOnly) {
-			workspace = realpathSync(resolve(values.workspace ?? process.cwd()));
+			workspace = nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
 			if (!lstatSync(workspace).isDirectory()) throw new Error("The workspace must be a directory.");
 			initial = await openSeatbelt(workspace, home, signal, { permissionCeiling });
 		}
@@ -230,13 +256,22 @@ async function launch() {
 	}
 	try {
 		if (acp) return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling });
-		const { workspace, model, newSession } = await prepare(false, startup.signal);
+		let prepared;
+		try {
+			prepared = await prepare(false, startup.signal);
+		} catch (error) {
+			if (nativeAuto && values.session === undefined && !startup.signal.aborted &&
+				error instanceof SeatbeltUnavailableError) return reportUnavailable(error);
+			throw error;
+		}
+		const { workspace, model, newSession } = prepared;
 		if (rpc) {
 			startup.signal.throwIfAborted();
 			finishedStartup();
 			if (values.extension) console.error("Codey macOS sandbox: T3's injected extension is disabled.");
 			return await runSandboxRpc({
 				workspace, home, runtime, launchPath: values.session, ephemeral: values["no-session"], model, wireWrite,
+				nativeAuto: nativeAuto ? { toolsEnabled: !values["no-tools"] } : undefined,
 				createSession: (manager, currentModel) => newSession(workspace, initial, manager, currentModel),
 			});
 		}

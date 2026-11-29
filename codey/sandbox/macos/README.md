@@ -53,3 +53,46 @@ RPC stores conversations under the host's private `~/.codey/agent/sandbox-rpc` d
 ```bash
 python3 codey/sandbox/macos/rpc.integration.py ./codey/bin/codey
 ```
+
+## Native Codey RPC Auto
+
+An opted-in native client launches the real Codey executable:
+
+```sh
+codey --sandbox=workspace-write --mode rpc --native-auto --workspace /absolute/project
+```
+
+Use the normal Pi JSONL framing. Before opening a turn, send `get_state` and require
+`data.codeyNativeAuto` to report `version: 1`, `backend: "seatbelt"`,
+`policy: "workspace-write"`, the canonical `workspace`, and `toolsEnabled: true`.
+The capability is present only after the Seatbelt startup check and session initialization.
+For a catalog probe, add `--no-session --no-tools` and expect `toolsEnabled: false`.
+An absent or unexpected capability is a handshake error. A successful handshake with no model
+is an authentication or configuration issue.
+
+File tools and model-initiated Bash share the existing Seatbelt policy. Ordinary workspace edits
+and offline commands can run inside it. The policy denies tool network access, writes outside
+the permitted roots, and access to protected paths. MCP, extensions, manual shell, and
+approval or escalation RPCs are unavailable. `abort` cancels the turn and active worker.
+The trusted host still handles the model connection and its credentials. There is no model
+reviewer in this execution path.
+
+A process with no `--session` exits with status 78 and emits the following single startup frame
+when the platform lacks Seatbelt or its preflight cannot establish the boundary:
+
+```json
+{"type":"codey_native_auto_unavailable","version":1,"reason":"seatbelt_unavailable"}
+```
+
+Codey exits without opening a session or running a prompt. Only a client starting a **new**
+conversation may handle this frame and exit status by visibly switching the effective mode to
+Supervised and opening its existing supervised transport. Require both the frame and the exit
+status, and send no prompt before the handshake. Preserve existing approvals on that transport.
+If the client's policy requires OS isolation, stop and show the startup error.
+Do not retry a running or denied tool on the host. Workspace validation, authentication,
+unrecognized responses, session errors, and transport failures do not authorize fallback.
+
+Auto saves sessions in `~/.codey/agent/sandbox-rpc-auto` scoped to the canonical workspace.
+Remember the effective mode with the native session reference. Restore an Auto conversation
+with that same mode and workspace. Keep existing ordinary, ACP, and legacy sandbox RPC sessions
+on their own transport. Codey does not migrate or downgrade an existing Auto conversation.

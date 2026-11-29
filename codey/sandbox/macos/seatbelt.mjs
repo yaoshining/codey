@@ -12,6 +12,8 @@ const reviewRules = fileURLToPath(new URL("./review.sbpl", import.meta.url));
 const resolver = pathToFileURL(join(install, "packages/coding-agent/src/experimental/source-resolver.ts")).href;
 const outputLimit = 1024 * 1024;
 
+export class SeatbeltUnavailableError extends Error {}
+
 export function systemDyldCache() {
 	for (const prefix of ["/System/Cryptexes/OS", "/System/Volumes/Preboot/Cryptexes/OS", "/private/preboot/Cryptexes/OS"]) {
 		try {
@@ -53,18 +55,19 @@ export function managedProfile() {
 `;
 }
 
-export async function openSeatbelt(workspace, hostHome, signal, { permissionCeiling } = {}) {
-	if (!lstatSync(backend, { throwIfNoEntry: false })?.isFile()) {
-		throw new Error("The macOS Seatbelt launcher /usr/bin/sandbox-exec is unavailable.");
-	}
-	const node = realpathSync(process.execPath);
-	const brew = ["/opt/homebrew", "/usr/local"].find((path) => node.startsWith(`${path}/Cellar/node`));
+export function validateWorkspaceRoots(workspace, hostHome, node = realpathSync(process.execPath)) {
 	for (const path of [hostHome, "/private/tmp", install, node, "/System", "/usr", "/bin", "/opt/homebrew"]) {
 		if (contains(workspace, path)) throw new Error("Choose a workspace that excludes Home, the runtime and system directories.");
 	}
 	if ([install, "/System", "/usr", "/bin", "/opt/homebrew"].some((path) => contains(path, workspace))) {
 		throw new Error("Choose a project outside the runtime and system directories.");
 	}
+}
+
+export async function openSeatbelt(workspace, hostHome, signal, { permissionCeiling } = {}) {
+	const node = realpathSync(process.execPath);
+	validateWorkspaceRoots(workspace, hostHome, node);
+	const brew = ["/opt/homebrew", "/usr/local"].find((path) => node.startsWith(`${path}/Cellar/node`));
 	const gitFile = join(workspace, ".git");
 	const gitStat = lstatSync(gitFile, { throwIfNoEntry: false });
 	if (gitStat?.isSymbolicLink()) throw new Error("A symlinked .git directory is unsupported.");
@@ -84,6 +87,9 @@ export async function openSeatbelt(workspace, hostHome, signal, { permissionCeil
 				throw new Error("The linked worktree's common Git directory must be outside the writable workspace.");
 			}
 		}
+	}
+	if (!lstatSync(backend, { throwIfNoEntry: false })?.isFile()) {
+		throw new SeatbeltUnavailableError("The macOS Seatbelt launcher /usr/bin/sandbox-exec is unavailable.");
 	}
 
 	const dyldCache = systemDyldCache();
@@ -150,8 +156,13 @@ export async function openSeatbelt(workspace, hostHome, signal, { permissionCeil
 		const hostProbe = join(hostDir, "denied-probe");
 		writeFileSync(hostProbe, "sandbox probe", { mode: 0o600 });
 		if (readFileSync(hostProbe, "utf8") !== "sandbox probe") throw new Error("Host preflight file is unreadable.");
-		const result = await (permissionCeiling === undefined ? execute : executeReadOnly)("ready", { hostProbe }, signal);
-		if (!result.ready) throw new Error("Seatbelt worker did not complete its startup check.");
+		try {
+			const result = await (permissionCeiling === undefined ? execute : executeReadOnly)("ready", { hostProbe }, signal);
+			if (!result.ready) throw new Error("Seatbelt worker did not complete its startup check.");
+		} catch (error) {
+			if (signal?.aborted) throw error;
+			throw new SeatbeltUnavailableError(error.message, { cause: error });
+		}
 		return {
 			execute: permissionCeiling === "read-only" ? executeReadOnly : execute,
 			...(permissionCeiling === undefined ? {} : { executeReadOnly }),
@@ -159,7 +170,8 @@ export async function openSeatbelt(workspace, hostHome, signal, { permissionCeil
 		};
 	} catch (error) {
 		close();
-		throw new Error(`Seatbelt startup failed: ${error.message}`);
+		const StartupError = error instanceof SeatbeltUnavailableError ? SeatbeltUnavailableError : Error;
+		throw new StartupError(`Seatbelt startup failed: ${error.message}`, { cause: error });
 	}
 }
 

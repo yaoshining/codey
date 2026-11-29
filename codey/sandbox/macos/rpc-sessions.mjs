@@ -13,13 +13,16 @@ export class SandboxRpcResumeError extends Error {}
 
 const newThread = "Start a new, empty T3 chat with the sandbox enabled.";
 
-export const sandboxRpcSessions = (home, workspace, ephemeral) => sandboxSessions(home, workspace, ephemeral, false);
+export const sandboxRpcSessions = (home, workspace, ephemeral, nativeAuto) => sandboxSessions(
+	home, workspace, ephemeral, false, nativeAuto ? "sandbox-rpc-auto" : "sandbox-rpc",
+);
 export const sandboxAcpSessions = (home, workspace, managedPermissions) => sandboxSessions(
 	home, workspace, false, true, managedPermissions ? "sandbox-acp-permissions" : "sandbox-acp",
 );
 
 function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-rpc") {
-	const guidance = acp ? "Start a new Codey ACP chat in this workspace." : newThread;
+	const guidance = acp ? "Start a new Codey ACP chat in this workspace." :
+		storeName === "sandbox-rpc-auto" ? "Restore this chat with its original mode and workspace, or start a new native Auto chat." : newThread;
 	if (ephemeral) return (path) => {
 		if (path !== undefined) throw new SandboxRpcResumeError(`Ephemeral sandbox sessions cannot be reopened. ${newThread}`);
 		return { manager: SessionManager.inMemory(workspace), release() {} };
@@ -40,7 +43,8 @@ function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-r
 			match = sessionName.exec(basename(path));
 			if (!isAbsolute(path) || dirname(path) !== directory || !match) {
 				throw new SandboxRpcResumeError(
-					`Only a Codey sandbox RPC session from this workspace can be reopened. ${newThread} Use ordinary Codey without the sandbox to reopen an older ordinary chat.`,
+					storeName === "sandbox-rpc-auto" ? guidance :
+						`Only a Codey sandbox RPC session from this workspace can be reopened. ${newThread} Use ordinary Codey without the sandbox to reopen an older ordinary chat.`,
 				);
 			}
 		}

@@ -61,6 +61,12 @@ codey sandbox --commit HEAD --image "$image"
 
 `--dry-run` 只打印计划。实际运行复制所选提交，排除暂存、未暂存、未跟踪和忽略文件。容器 Home 是临时的，项目结果保留在输出所示的 `~/.codey/sandboxes/task-*/project`。检查后自行选取改动，原仓库没有自动写回。启动要求兼容的本机 Linux Docker，失败不会转为宿主运行。快照没有 Git 仓库，不能用 `/review`。 [镜像构建与隔离指南](../../codey/sandbox/README.md)
 
+### 原生 Codey RPC Auto
+
+兼容的原生客户端可用 `codey --sandbox=workspace-write --mode rpc --native-auto` 启动。Codey 通过启动检查后才报告 Auto 已就绪。工作区内允许的编辑和离线命令在 Seatbelt 内直接执行。工具联网、MCP、受保护路径与工作区外写入会被拒绝。
+
+隔离不可用时，Codey 返回明确的启动状态并退出。客户端可在新会话中提示切回 Supervised，再走已有的人工审批流程。正在运行或已保存的 Auto 会话需要原模式与工作区，不会降级，也不会迁移普通或 ACP 会话。此接口需要客户端接入。[启动与回退契约](../../codey/sandbox/macos/README.md#native-codey-rpc-auto)
+
 ### macOS 沙箱 ACP
 
 运行 `codey acp --sandbox=workspace-write` 可由 ACP 客户端通过 stdio 启动 Codey。该入口只支持 macOS Seatbelt。工具在启动时确定的单个工作目录内运行，工具网络始终关闭。ACP 不接入 T3 的逐次审批、MCP、文件系统或终端回调。附件、嵌入资源、额外工作目录和项目扩展不受支持。登录需在普通终端启动 `codey` 后输入 `/login`。T3 配置见 [ACP Local command](Workflow.md#t3-的-acp-local-command)。
