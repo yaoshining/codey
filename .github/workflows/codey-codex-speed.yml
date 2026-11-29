@@ -1,0 +1,39 @@
+name: Verify Codey ChatGPT speed on macOS
+on:
+  push:
+    branches: [verify/codey-codex-speed]
+    paths: [.github/workflows/codey-codex-speed.yml]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-26-intel
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [codex-speed, native-auto, rpc]
+    env:
+      REVISION: 6bd886b27f92d21c6b9410fd9cead64259dcaee0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6bd886b27f92d21c6b9410fd9cead64259dcaee0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26.13.1
+      - name: Install exact revision in an isolated HOME
+        run: |
+          sw_vers
+          uname -m
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          env -u SHELL HOME="$RUNNER_TEMP/install-home" CODEY_INSTALL_DIR="$RUNNER_TEMP/codey-installed" CODEY_BIN_DIR="$RUNNER_TEMP/codey-bin" bash ./codey/install.sh "$REVISION"
+      - name: Exercise installed Codey with real Seatbelt and loopback model
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+        run: |
+          case "$FIXTURE" in
+            native-auto|rpc) python3 "codey/sandbox/macos/$FIXTURE.integration.py" "$RUNNER_TEMP/codey-bin/codey" ;;
+            codex-speed) python3 codey/test/codex-speed.integration.py "$RUNNER_TEMP/codey-bin/codey" ;;
+          esac
