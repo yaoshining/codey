@@ -1,0 +1,107 @@
+name: Pair Codey Auto with current main on Linux
+on:
+  push:
+    branches: [verify/native-auto-codey-paired-ci]
+permissions:
+  contents: read
+jobs:
+  paired-check:
+    name: Check both commits on the same runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f6cc0b5239f7f959001d4ec616b61ac78709ac23
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c2c146fd3a7ef4c1d044a1404afaa62d947a88a3
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.5
+          cache: npm
+          cache-dependency-path: baseline/package-lock.json
+      - name: Check exact commits and dependency lock
+        shell: bash
+        run: |
+          test "$(git -C baseline rev-parse HEAD)" = f6cc0b5239f7f959001d4ec616b61ac78709ac23
+          test "$(git -C candidate rev-parse HEAD)" = c2c146fd3a7ef4c1d044a1404afaa62d947a88a3
+          cmp baseline/package-lock.json candidate/package-lock.json
+          test "$(node --version)" = v22.23.5
+          test "$(npm --version)" = 10.9.9
+          sha256sum baseline/package-lock.json candidate/package-lock.json
+      - name: Build, pack locally, and run actual Check on both commits
+        shell: bash
+        run: |
+          result=0
+          for tree in baseline candidate; do
+            echo "::group::$tree $(git -C "$tree" rev-parse HEAD)"
+            (
+              set -e
+              cd "$tree"
+              npm ci --ignore-scripts
+              npm run build
+              node scripts/preview-packages.mjs pack --sha "$(git rev-parse HEAD)" --out "$RUNNER_TEMP/preview-$tree"
+            )
+            set +e
+            (cd "$tree" && npm run check) 2>&1 | tee "$RUNNER_TEMP/check-$tree.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            echo "$tree npm run check exit: $status"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then result=1; fi
+          done
+          exit "$result"
+
+  test-red-suites:
+    name: ${{ matrix.tree }} test (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [baseline, candidate]
+        suite: [coding-agent, other]
+        include:
+          - tree: baseline
+            ref: f6cc0b5239f7f959001d4ec616b61ac78709ac23
+          - tree: candidate
+            ref: c2c146fd3a7ef4c1d044a1404afaa62d947a88a3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.5
+          cache: npm
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fd-find ripgrep
+          sudo ln -s "$(which fdfind)" /usr/local/bin/fd
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Build the pi-env daemon
+        if: matrix.suite == 'other'
+        run: npm run build:daemon --workspace packages/env
+      - name: Test
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          if [ "$SUITE" != other ]; then
+            npm run test --workspace "packages/$SUITE"
+            exit 0
+          fi
+          args=()
+          for dir in packages/*/; do
+            case "$dir" in packages/coding-agent/ | packages/durable/ | packages/chord/) continue ;; esac
+            args+=(--workspace "${dir%/}")
+          done
+          npm run test:scripts
+          npm run test --if-present "${args[@]}"
