@@ -102,7 +102,7 @@ def run(binary):
                 assert (project / "sandbox-output").read_text() == "allowed\n"
                 assert marker.read_text() == "outside fixture" and protected.read_text() == "fixture" and Model.probes == 1
                 names = {tool["function"]["name"] for tool in Model.requests[0]["tools"]}
-                assert names == {"read", "write", "edit", "ls", "bash", "ask_user"}
+                assert names == {"read", "write", "edit", "ls", "bash", "ask_user", "update_plan"}
                 assert not any(frame.get("type") == "extension_ui_request" for frame in auto.seen)
 
                 Model.shell = "/bin/echo ready > tool-started; /bin/sleep 8; /bin/echo late > tool-finished"

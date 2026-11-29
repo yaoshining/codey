@@ -14,6 +14,7 @@ import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/
 import { styleInfo, styleReviewMarker } from "../../branding.mjs";
 import { askUserTool } from "../../extensions/ask-user.mjs";
 import { reviewSystemPrompt } from "../../extensions/review.mjs";
+import { taskListTool } from "../../extensions/task-list.mjs";
 import { runSandboxAcp } from "./acp.mjs";
 import { manageSkillTrust } from "./acp-skills.mjs";
 import { hostModel } from "./host-model.mjs";
@@ -234,6 +235,7 @@ async function launch() {
 				},
 			}));
 			customTools.push(...extras);
+			if (nativeAuto && !values["no-tools"]) customTools.push(taskListTool);
 			const tools = customTools.map(({ name }) => name);
 			if (!values["no-tools"]) tools.push(askUserTool.name);
 			const extensions = await sandboxQuestionExtensions(cwd, !values["no-tools"], presentQuestion, () => Boolean(presentQuestion), codexSpeed);

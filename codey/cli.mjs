@@ -9,6 +9,7 @@ import { codeyMcp } from "./extensions/mcp-ca.mjs";
 import plan from "./extensions/plan.mjs";
 import customProviders from "./extensions/provider-ui.mjs";
 import review from "./extensions/review.mjs";
+import taskList from "./extensions/task-list.mjs";
 import toolSearchStatus from "./extensions/tool-search-status.mjs";
 import worktree from "./extensions/worktree.mjs";
 import { runWorktree } from "./worktree.mjs";
@@ -41,6 +42,7 @@ async function launch(args) {
 			{ name: "mcp", factory: codeyMcp, builtin: true, replaceable: true },
 			{ name: "codey-provider", factory: customProviders, builtin: true, replaceable: true },
 			{ name: "codey-review", factory: review, builtin: true, replaceable: true },
+			{ name: "codey-task-list", factory: taskList, builtin: true },
 			{ name: "codey-tool-search-status", factory: toolSearchStatus, builtin: true },
 			{ name: "codey-worktree", factory: worktree, builtin: true, replaceable: true },
 		],
