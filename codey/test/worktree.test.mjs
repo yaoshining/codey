@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 
 const windows = process.platform === "win32";
@@ -185,7 +185,7 @@ test("lists and safely deletes managed checkouts by Git identity", (t) => {
 	assert.equal(existsSync(custom), true);
 	const fromCustom = runAt(custom, "from-custom");
 	assert.equal(fromCustom.status, 0, fromCustom.stderr);
-	assert.equal(fromCustom.stdout.trim().split("/").at(-1), "project ' #?");
+	assert.equal(basename(fromCustom.stdout.trim()), projectName);
 
 	const unmarked = join(parent, ".codey", "worktrees", "task-ABC123", "unmarked");
 	git("worktree", "add", "-qb", "codey/unmarked", unmarked);

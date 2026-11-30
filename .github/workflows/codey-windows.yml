@@ -37,6 +37,8 @@ jobs:
           node (Join-Path $env:CODEY_INSTALL_DIR "$env:CODEY_REVISION/codey/smoke.mjs")
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Exercise Codey features with Windows runtime
+        env:
+          CODEY_DEBUG_WINDOWS_ACL: "1"
         shell: pwsh
         run: |
           Set-Location (Join-Path $env:RUNNER_TEMP "Codey install # test/$env:CODEY_REVISION")

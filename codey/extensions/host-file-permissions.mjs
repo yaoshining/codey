@@ -7,21 +7,21 @@ const windows = process.platform === "win32";
 const aclCheck = String.raw`
 $ErrorActionPreference = 'Stop'
 $item = Get-Item -LiteralPath $env:CODEY_ACL_TARGET -Force
-if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
+if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 2 }
 $acl = Get-Acl -LiteralPath $item.FullName
 $sidType = [Security.Principal.SecurityIdentifier]
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $trusted = @($user, 'S-1-5-18', 'S-1-5-32-544')
-if ($acl.GetOwner($sidType).Value -notin $trusted) { exit 1 }
+if ($acl.GetOwner($sidType).Value -notin $trusted) { exit 3 }
 # Null DACL grants full access to everyone. Do not mistake it for an empty DACL.
-if (-not ($null -ne ([Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)).DiscretionaryAcl)) { exit 1 }
+if (-not ($null -ne ([Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)).DiscretionaryAcl)) { exit 4 }
 foreach ($ace in $acl.GetAccessRules($true, $true, $sidType)) {
     if ($ace.AccessControlType -ne 'Allow' -or $ace.IdentityReference.Value -in $trusted) { continue }
     # Creator Owner is a placeholder substituted with the child's trusted owner.
     if ($ace.IdentityReference.Value -eq 'S-1-3-0' -and ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
-    if ($env:CODEY_ACL_PRIVATE -eq '1') { exit 1 }
+    if ($env:CODEY_ACL_PRIVATE -eq '1') { exit 5 }
     # Write/append, attributes, delete, change permissions/ownership, generic write/all.
-    if (([long]$ace.FileSystemRights -band 0x500D0156) -ne 0) { exit 1 }
+    if (([long]$ace.FileSystemRights -band 0x500D0156) -ne 0) { exit 6 }
 }
 exit 0
 `;
@@ -34,10 +34,16 @@ export function hostFilePermissions(path, stat, privateFile = false) {
 		const shell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 		execFileSync(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(aclCheck, "utf16le").toString("base64")], {
 			env: { ...process.env, CODEY_ACL_TARGET: path, CODEY_ACL_PRIVATE: privateFile ? "1" : "0" },
-			stdio: "ignore", windowsHide: true, timeout: 8000,
+			stdio: ["ignore", "ignore", "pipe"], windowsHide: true, timeout: 8000,
 		});
 		return true;
-	} catch { return false; }
+	} catch (error) {
+		// Diagnostics are opt-in, and never contain credential file contents.
+		if (process.env.CODEY_DEBUG_WINDOWS_ACL === "1") {
+			console.error(`[Codey ACL] ${error.code ?? error.status ?? "unknown"}: ${error.stderr?.toString().trim() ?? ""}`);
+		}
+		return false;
+	}
 }
 
 export function requirePrivateWindowsDirectory(path) {
