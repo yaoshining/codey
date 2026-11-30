@@ -2,10 +2,10 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { Input, truncateToWidth } from "@earendil-works/pi-tui";
 import { getAgentDir } from "../../packages/coding-agent/src/config.ts";
 import { authentication, discoverModelLimits, discoverModels, modelInfoUrl, protocols, providerFromProfile, supportedEffortValues, validModelId } from "./provider-protocols.mjs";
+import { customProviderBuiltinIds } from "./provider-catalog.mjs";
 import { providerIdentity, providerKey, providerStore } from "./provider-store.mjs";
 import { providerEndpoint } from "./provider-endpoint.mjs";
 import { limitFields, modelLimitSettings, validModelLimit, validateModelLimits, withCatalogReference } from "./provider-limits.mjs";
@@ -250,8 +250,7 @@ async function draft(ui, identity, previous, action) {
 }
 
 export default function customProviders(pi) {
-	const builtins = new Set(builtinProviders().map(({ id }) => id.toLowerCase()));
-	builtins.add("llama.cpp");
+	const builtins = customProviderBuiltinIds();
 	const registered = new Map();
 	function register(profile) {
 		const provider = providerFromProfile(profile);

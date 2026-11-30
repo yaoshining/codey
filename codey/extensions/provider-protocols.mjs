@@ -75,20 +75,8 @@ function withoutEchoedKey(response, key) {
 	return new Response(body, { status: response.status, statusText: response.statusText.replaceAll(key, replacement), headers });
 }
 
-export function providerFromProfile(profile) {
-	const endpoint = authorizedProviderEndpoint(profile);
-	const adapter = protocols.get(profile.api);
-	const streams = adapter.create();
-	const expected = new URL(profile.baseUrl + adapter.inference);
-	const fetch = async (input, init = {}) => {
-		const url = new URL(input instanceof Request ? input.url : input);
-		if (url.origin !== expected.origin || url.pathname !== expected.pathname || url.username || url.password) {
-			throw new Error("The custom provider's request destination changed.");
-		}
-		const response = await fetchProvider(input, { ...init, redirect: "error", headers: headersFor(profile, init.headers ?? (input instanceof Request ? input.headers : undefined)) }, endpoint);
-		return withoutEchoedKey(response, authentication.get(profile.auth).token(profile));
-	};
-	const source = profile.auth === "none" ? "no authentication (Codey /provider)" : "Codey /provider";
+// Generate the same public metadata for runtime selection and offline discovery.
+export function describeProviderModels(profile) {
 	const displayName = profile.displayName ?? profile.id;
 	const configuredBudgets = new Set();
 	// Pi's model selector can display a model label alongside the canonical provider ID.
@@ -109,6 +97,25 @@ export function providerFromProfile(profile) {
 			contextWindow: contextWindow.value, maxTokens: maxTokens.value,
 		};
 	});
+	return { models, configuredBudgets };
+}
+
+export function providerFromProfile(profile) {
+	const endpoint = authorizedProviderEndpoint(profile);
+	const adapter = protocols.get(profile.api);
+	const streams = adapter.create();
+	const expected = new URL(profile.baseUrl + adapter.inference);
+	const fetch = async (input, init = {}) => {
+		const url = new URL(input instanceof Request ? input.url : input);
+		if (url.origin !== expected.origin || url.pathname !== expected.pathname || url.username || url.password) {
+			throw new Error("The custom provider's request destination changed.");
+		}
+		const response = await fetchProvider(input, { ...init, redirect: "error", headers: headersFor(profile, init.headers ?? (input instanceof Request ? input.headers : undefined)) }, endpoint);
+		return withoutEchoedKey(response, authentication.get(profile.auth).token(profile));
+	};
+	const source = profile.auth === "none" ? "no authentication (Codey /provider)" : "Codey /provider";
+	const displayName = profile.displayName ?? profile.id;
+	const { models, configuredBudgets } = describeProviderModels(profile);
 	function requestModel(model) {
 		const privateModel = { ...model, baseUrl: profile.baseUrl };
 		if (model.reasoning) {

@@ -25,6 +25,15 @@ if (args.length === 1 && args[0] === "--pi-version") {
 	(args.length === 1 || (args.length === passiveRpcProbe.length + 1 &&
 		passiveRpcProbe.every((arg, index) => arg === args[index + 1])))) {
 	console.log(JSON.stringify(await codexSpeedCatalog()));
+} else if (args[0] === "--custom-provider-catalog") {
+	if (args.length === 1 || (args.length === passiveRpcProbe.length + 1 &&
+		passiveRpcProbe.every((arg, index) => arg === args[index + 1]))) {
+		const { customProviderCatalog } = await import("./extensions/provider-catalog.mjs");
+		console.log(JSON.stringify(customProviderCatalog()));
+	} else {
+		console.error("Usage: codey --custom-provider-catalog");
+		process.exitCode = 2;
+	}
 } else if (args[0] === "--codey-worktree-trust-capabilities" &&
 	args.length === passiveRpcProbe.length + 1 &&
 	passiveRpcProbe.every((arg, index) => arg === args[index + 1])) {

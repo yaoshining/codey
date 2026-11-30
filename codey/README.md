@@ -143,3 +143,15 @@ In an interactive Codey session, run `/review` to review the repository's staged
 The command sends one request to your selected model. The terminal conversation shows when review starts, the findings by priority with file and line references, and when review finishes. RPC clients receive the same updates as notifications. Press Esc (or your configured interrupt key) to cancel a running terminal review. Review input is limited to 64 KiB of diff and 100 untracked files. Ignored files, submodule contents, non-regular untracked files and binary contents are outside the review. Large changes are rejected with an explanation so you can narrow the review.
 
 The selected model receives the patch as data, without conversation history, tools or an execution loop. Codey collects the patch with fixed read-only Git commands. The findings can be stored in the normal session transcript. The review request and transcript entries stay outside later model turns, and the command leaves the worktree and index untouched. The patch can include unpublished code or secrets in changed files, and the selected provider may charge for the request. Offline mode blocks the model request. Disable the built-in command with `--no-extensions` or `-builtin:codey-review` in the `extensions` setting.
+
+## Offline custom-provider discovery
+
+Desktop integrations can run `codey --custom-provider-catalog` to read the
+saved `/provider` model inventory as JSON. Version 1 returns
+`{ "version": 1, "models": [...] }` with provider/model identity, provider
+display label, protocol, reasoning settings, and context/output limits. It
+does not return credentials or endpoint URLs, start a session, run
+extensions, or contact the provider. It reads the default Codey agent
+directory only; an explicit non-default directory yields an empty catalog.
+This is separate from the normal RPC inventory and does not change the
+meaning of `--no-extensions`.
