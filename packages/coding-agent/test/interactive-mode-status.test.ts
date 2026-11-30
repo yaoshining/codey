@@ -9,7 +9,7 @@ import type { AutocompleteProviderFactory } from "../src/core/extensions/types.t
 import type { QuietStartup } from "../src/core/settings-manager.ts";
 import type { SourceInfo } from "../src/core/source-info.ts";
 import type { AuthSelectorProvider } from "../src/modes/interactive/components/oauth-selector.ts";
-import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { InteractiveMode, type InteractiveModeOptions } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 function renderLastLine(container: Container, width = 120): string {
@@ -675,6 +675,7 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 	test("matches model command arguments across provider/model order", async () => {
 		type TestModel = { id: string; provider: string; name: string };
 		type FakeInteractiveMode = {
+			options: InteractiveModeOptions;
 			session: {
 				scopedModels: Array<{ model: TestModel }>;
 				modelRuntime: { getAvailableSnapshot: () => TestModel[] };
@@ -698,6 +699,7 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			{ id: "gpt-5.5", provider: "openai-codex", name: "GPT-5.5" },
 		];
 		const fakeThis: FakeInteractiveMode = {
+			options: {},
 			session: {
 				scopedModels: [],
 				modelRuntime: { getAvailableSnapshot: () => models },
@@ -725,6 +727,7 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 
 	test("matches login command arguments by provider id and name", async () => {
 		type FakeInteractiveMode = {
+			options: InteractiveModeOptions;
 			session: {
 				scopedModels: [];
 				modelRuntime: { getAvailableSnapshot: () => [] };
@@ -745,6 +748,7 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			}
 		).prototype.createBaseAutocompleteProvider;
 		const fakeThis: FakeInteractiveMode = {
+			options: {},
 			session: {
 				scopedModels: [],
 				modelRuntime: { getAvailableSnapshot: () => [] },

@@ -29,8 +29,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      # Test the same verified model metadata shipped by the Codey installer.
+      - name: Restore pinned model metadata
+        run: node codey/hydrate-model-data.mjs
+
       - name: Build
-        run: npm run build
+        run: npm run build:offline
 
       # Previews are published for main, release tags and PRs from branches of this repo only (see preview-packages.yml).
       - name: Pack preview packages
@@ -52,11 +56,12 @@ jobs:
       - name: Check
         run: npm run check
 
-      # The checkout has no tags; the released changelog sections are compared with the newest release tag.
-      - name: Fetch the newest release tag
+      # Codey may have no Pi release tags; compare the released sections to the
+      # upstream release matching the model metadata pin, not a floating release.
+      - name: Fetch the pinned Pi release tag
         run: |
-          tag=$(git ls-remote --tags --sort=-v:refname origin 'v*.*.*' | grep -v '\^{}' | head -1 | sed 's#.*refs/tags/##')
-          git fetch --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
+          tag="v$(node -p "require('./codey/model-data.json').version")"
+          git fetch --no-tags --depth=1 https://github.com/earendil-works/pi.git "refs/tags/$tag:refs/tags/$tag"
 
       - name: Check released changelog sections
         run: npm run check:released-changelogs
@@ -94,8 +99,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      # Test the same verified model metadata shipped by the Codey installer.
+      - name: Restore pinned model metadata
+        run: node codey/hydrate-model-data.mjs
+
       - name: Build
-        run: npm run build
+        run: npm run build:offline
 
       - name: Build the pi-env daemon
         if: matrix.name == 'other'

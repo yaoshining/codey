@@ -5,8 +5,8 @@
 # main in version order: `latest` follows the newest tag run, except for pre-releases (v1.2.3-rc.1), and a tag on a
 # commit off main is not released. It reads the CI artifact as data and never checks out or runs PR code.
 #
-# Uploads are only accepted if pkg.earendil.com allows this repository, this workflow on main, and every package it
-# publishes.
+# Only Pi upstream is authorized to publish or delete refs in its registry.
+# Forks can still build and retain the CI artifacts in GitHub.
 
 name: Preview packages
 
@@ -25,6 +25,7 @@ jobs:
     # make its own copy of CI run on push; such runs are not reviewed and must not be published as push builds. A tag
     # run's head_branch is the tag name, which a branch can also have: preview-packages.mjs verifies push runs.
     if: >-
+      github.repository == 'earendil-works/pi' &&
       github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       ((github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main') ||
@@ -110,6 +111,7 @@ jobs:
   cleanup:
     # Only PRs into main: pull_request_target runs this file from the PR's base branch, and only main is allowed.
     if: >-
+      github.repository == 'earendil-works/pi' &&
       github.event_name == 'pull_request_target' && github.event.pull_request.base.ref == github.event.repository.default_branch &&
       github.event.pull_request.head.repo.full_name == github.repository
     concurrency:
