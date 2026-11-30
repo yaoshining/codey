@@ -15,10 +15,10 @@
 // against it. pi-ai's types tie each provider to the APIs it implements, so a
 // model with an API its provider lacks is a type error.
 //
-// Only the latest release on npm is checked. If it is older than
+// Defaults to the latest release on npm. If the selected release is older than
 // MINIMUM_PI_VERSION, no released pi receives the catalog, and the check is skipped.
 //
-// Usage: node scripts/check-model-catalog-compat.mjs [--catalog <file>]
+// Usage: node scripts/check-model-catalog-compat.mjs [--catalog <file>] [--release <version>]
 //   --catalog <file>  catalog to check (default: .artifacts/model-catalog/models.all.json,
 //                     written by `npm run generate:model-catalog`)
 
@@ -73,13 +73,14 @@ function run(command, args, cwd) {
 
 function main() {
 	const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-	const { values } = parseArgs({ options: { catalog: { type: "string" } } });
+	const { values } = parseArgs({ options: { catalog: { type: "string" }, release: { type: "string" } } });
 	const catalogPath = resolve(values.catalog ?? join(root, ".artifacts/model-catalog/models.all.json"));
 
-	const release = run("npm", ["view", PI_AI_PACKAGE, "version"], root).trim();
+	const release = values.release ?? run("npm", ["view", PI_AI_PACKAGE, "version"], root).trim();
+	if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(release)) throw new Error("Invalid Pi release version.");
 	if (compareModelCatalogPiVersions(release, MINIMUM_PI_VERSION) < 0) {
 		console.log(
-			`Skipped: the latest release ${release} is older than MINIMUM_PI_VERSION ${MINIMUM_PI_VERSION}, so no released pi receives this catalog.`,
+			`Skipped: the selected release ${release} is older than MINIMUM_PI_VERSION ${MINIMUM_PI_VERSION}, so no released pi receives this catalog.`,
 		);
 		return;
 	}

@@ -1,6 +1,6 @@
 # Builds p2's web UI for Radius Cloud Brain after CI passes on main (apps/p2/scripts/cloud-bundle.ts) and uploads it
 # to the R2 bucket pi-ui under the commit's full SHA, which Radius serves under /pi/ui/. Builds are immutable: a SHA
-# that has one is skipped. Never runs for PRs: the job holds R2 write credentials.
+# that has one is skipped. Forks build for GitHub artifacts only; the upstream upload job owns R2 credentials.
 
 name: p2 cloud bundle
 
@@ -8,10 +8,13 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
+  pull_request:
+    paths:
+      - '.github/workflows/p2-cloud-bundle.yml'
   workflow_dispatch:
     inputs:
       sha:
-        description: Full commit SHA to build and upload
+        description: Full commit SHA to build (only Pi upstream uploads to R2)
         required: true
         type: string
 
@@ -19,22 +22,17 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  build:
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.repository != 'earendil-works/pi') ||
       (github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-    environment: pi-model-upload
     env:
-      SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.PI_ARTIFACTS_R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.PI_ARTIFACTS_R2_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: auto
-      AWS_EC2_METADATA_DISABLED: 'true'
-      R2: --endpoint-url https://67c0d357268b0fca6e0b465bb9d01b84.r2.cloudflarestorage.com
+      SHA: ${{ github.event.workflow_run.head_sha || inputs.sha || github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,12 +50,44 @@ jobs:
         run: npm ci --ignore-scripts
 
       # The web UI imports pi-ai, whose generated model data is not committed.
-      - name: Hydrate model data
+      - name: Hydrate upstream model data
+        if: github.repository == 'earendil-works/pi'
         run: npm run hydrate:model-data
+
+      - name: Restore Codey's pinned model data
+        if: github.repository != 'earendil-works/pi'
+        run: node codey/hydrate-model-data.mjs
 
       - name: Build
         working-directory: apps/p2
         run: node --import ./src/source.ts scripts/cloud-bundle.ts "$SHA" "$RUNNER_TEMP/cloud-bundle"
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: p2-cloud-bundle
+          path: ${{ runner.temp }}/cloud-bundle
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    if: github.repository == 'earendil-works/pi' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pi-model-upload
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.PI_ARTIFACTS_R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.PI_ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_EC2_METADATA_DISABLED: 'true'
+      R2: --endpoint-url https://67c0d357268b0fca6e0b465bb9d01b84.r2.cloudflarestorage.com
+    steps:
+      - name: Download bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: p2-cloud-bundle
+          path: ${{ runner.temp }}/cloud-bundle
 
       # The manifest goes last, so a build whose manifest exists is complete.
       - name: Upload
