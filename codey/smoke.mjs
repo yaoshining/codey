@@ -135,6 +135,12 @@ Socket.prototype.connect = function () {
 		assert.equal(result.status, 0, result.stderr);
 		assert.equal(result.stdout.trim(), expected, `${entry} ${flag} returned the wrong version`);
 	}
+	if (windows) {
+		const unsupported = invoke(codey, ["--sandbox", "workspace-write"], { cwd, env, encoding: "utf8" });
+		assert.ifError(unsupported.error);
+		assert.equal(unsupported.status, 78, unsupported.stderr);
+		assert.match(unsupported.stderr, /requires the macOS sandbox/);
+	}
 	const requests = [
 		{ id: "state", type: "get_state" },
 		{ id: "messages", type: "get_messages" },

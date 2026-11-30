@@ -36,8 +36,6 @@ jobs:
           $env:CODEY_SMOKE_CODEY_T3 = Join-Path $env:CODEY_BIN_DIR 'codey-t3.cmd'
           node (Join-Path $env:CODEY_INSTALL_DIR "$env:CODEY_REVISION/codey/smoke.mjs")
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $env:CODEY_SMOKE_CODEY --sandbox workspace-write
-          if ($LASTEXITCODE -ne 78) { throw 'Unsupported isolation must fail closed.' }
       - name: Exercise Codey features with Windows runtime
         shell: pwsh
         run: |

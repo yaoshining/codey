@@ -20,7 +20,11 @@ if ($env:OS -ne 'Windows_NT' -or
 foreach ($tool in @('git.exe', 'node.exe', 'npm.cmd', 'tar.exe')) {
     if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) { throw "$tool is required." }
 }
-Invoke-Checked node.exe @('-e', 'const [a,b]=process.versions.node.split(".").map(Number);if(process.arch!=="x64"||a<22||(a===22&&b<19)){console.error("Node.js x64 22.19 or newer is required.");process.exit(1)}')
+$nodeArch = & node.exe -p process.arch
+if ($LASTEXITCODE -ne 0 -or $nodeArch -ne 'x64') { throw 'Node.js x64 is required.' }
+$nodeVersion = & node.exe --version
+if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)' -or
+    [Version]$Matches[1] -lt [Version]'22.19.0') { throw 'Node.js 22.19 or newer is required.' }
 
 $root = $env:CODEY_INSTALL_DIR
 if (-not $root) { $root = Join-Path $env:LOCALAPPDATA 'Codey' }
