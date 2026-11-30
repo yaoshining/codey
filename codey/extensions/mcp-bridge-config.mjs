@@ -7,19 +7,16 @@ import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { lockSync } from "proper-lockfile";
 import { getAgentDir } from "../../packages/coding-agent/src/config.ts";
 import { validateLanHttpUrl } from "./lan-http.mjs";
+import { hostFilePermissions } from "./host-file-permissions.mjs";
 
 const maxConfigBytes = 48 * 1024;
 const safeName = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
-
-function owned(stat) {
-	return (process.getuid === undefined || process.getuid() === stat.uid) && !(stat.mode & 0o022);
-}
 
 function readSmallFile(path, requireOwner) {
 	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	try {
 		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > maxConfigBytes || (requireOwner && !owned(stat))) {
+		if (!stat.isFile() || stat.size > maxConfigBytes || (requireOwner && !hostFilePermissions(path, stat))) {
 			throw new Error("Select a small, regular certificate file. Saved bridge settings must be user-owned and protected from other writers.");
 		}
 		return readFileSync(fd, "utf8");
@@ -83,7 +80,7 @@ export function bridgeStore(cwd, { optional = false, direct = false } = {}) {
 			}
 			const stat = lstatSync(path, { throwIfNoEntry: false });
 			if (!stat) return false;
-			if (!stat.isDirectory() || !owned(stat)) throw new Error(`${label} settings require user-owned directories protected from other writers.`);
+			if (!stat.isDirectory() || !hostFilePermissions(path, stat)) throw new Error(`${label} settings require user-owned directories protected from other writers.`);
 		}
 		return true;
 	}

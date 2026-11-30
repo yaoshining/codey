@@ -65,6 +65,28 @@ All Pi options remain available. Run `codey --help` for usage. `codey --version`
 
 To uninstall, remove the `~/.local/bin/codey` and `~/.local/bin/codey-t3` symlinks and the Codey checkout directory, then remove the `# Codey CLI path` line and following export from the shell startup files. Pi's settings and any separately installed `pi` are unaffected.
 
+## Install on Windows x64
+
+Use PowerShell with Git for Windows and Node.js **x64 22.19 or newer** on PATH. No administrator privileges, WSL, or Linux tooling are needed. Replace the placeholder with a reviewed 40-character commit:
+
+```powershell
+$revision = 'FULL_COMMIT_SHA'
+$installer = Join-Path $env:TEMP ("codey-install-" + [guid]::NewGuid() + ".ps1")
+try {
+    Invoke-WebRequest "https://raw.githubusercontent.com/yaoshining/codey/$revision/codey/install.ps1" -OutFile $installer
+    & $installer $revision
+} finally {
+    Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue
+}
+codey --version
+```
+
+The installer writes into `%LOCALAPPDATA%\Codey` and adds its `bin` directory to your user PATH. It keeps your settings and sessions in `%USERPROFILE%\.codey\agent` and does not change Pi. Rerun with another reviewed commit to update or roll back. Use the native **Codey** provider in Y3, without sandbox options; if PATH has not refreshed, select the installed `codey.cmd` explicitly. `codey-t3.cmd` is the legacy Pi-compatible version probe alias.
+
+The Windows build uses Codey's normal CLI, provider wizard, MCP, review, planning, task list, and Git worktrees. Host settings and OAuth credentials use Windows ACL checks. The macOS isolation path, including Seatbelt Auto and the sandbox-backed ACP entry, is not available on Windows; these flags fail rather than silently dropping isolation.
+
+To uninstall, remove the Codey install directory and its bin entry from your user PATH. Keep `%USERPROFILE%\.codey` if you want to preserve settings and sessions.
+
 ## Trust a CA for one MCP endpoint
 
 For a server configured in the default global `~/.codey/agent/mcp.json`, obtain its CA certificate or self-signed server certificate from the service administrator. Verify its SHA-256 fingerprint through a trusted channel. Place the public PEM in `~/.codey/agent/mcp-cas/` and add a `~/.codey/agent/mcp-ca.json` entry with the same server name and exact HTTPS endpoint:

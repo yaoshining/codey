@@ -10,10 +10,7 @@ import { createMcpExtension } from "../../packages/coding-agent/src/extensions/m
 import { createDefaultTransport } from "../../packages/coding-agent/src/extensions/mcp/runtime.ts";
 import { createBridgeTransport, withBridgeCommands } from "./mcp-bridge.mjs";
 import { createDirectTransport, loadWithDirectMcp, withDirectCommands } from "./mcp-direct.mjs";
-
-function safelyOwned(stat) {
-	return (process.getuid === undefined || stat.uid === process.getuid()) && !(stat.mode & 0o022);
-}
+import { hostFilePermissions } from "./host-file-permissions.mjs";
 
 function inside(parent, child) {
 	const rel = relative(parent, child);
@@ -30,7 +27,7 @@ function readTrusted(path, optional = false) {
 	}
 	try {
 		const stat = fstatSync(fd);
-		if (!stat.isFile() || !safelyOwned(stat) || stat.size > 128 * 1024) {
+		if (!stat.isFile() || !hostFilePermissions(path, stat) || stat.size > 128 * 1024) {
 			throw new Error("MCP CA files must be small, user-owned regular files without group or public write access.");
 		}
 		return readFileSync(fd, "utf8");
@@ -42,7 +39,7 @@ function readTrusted(path, optional = false) {
 function trustedDirectory(path) {
 	const stat = lstatSync(path, { throwIfNoEntry: false });
 	if (!stat) return false;
-	if (!stat.isDirectory() || !safelyOwned(stat)) throw new Error("MCP CA settings require user-owned directories without group or public write access.");
+	if (!stat.isDirectory() || !hostFilePermissions(path, stat)) throw new Error("MCP CA settings require user-owned directories without group or public write access.");
 	return true;
 }
 
@@ -56,7 +53,7 @@ function configuredCa(entry, cwd, url) {
 	if (!lstatSync(path, { throwIfNoEntry: false })) return;
 	if (!trustedDirectory(codey) || !trustedDirectory(agent)) return;
 	const globalConfig = lstatSync(entry.source);
-	if (!globalConfig.isFile() || !safelyOwned(globalConfig)) throw new Error("MCP CA settings require a user-owned regular global mcp.json without group or public write access.");
+	if (!globalConfig.isFile() || !hostFilePermissions(entry.source, globalConfig)) throw new Error("MCP CA settings require a user-owned regular global mcp.json without group or public write access.");
 	const raw = readTrusted(path, true);
 	if (raw === undefined) return;
 	const settings = JSON.parse(raw);
