@@ -10,6 +10,7 @@ on:
     paths:
       - '.github/workflows/publish-model-catalog.yml'
       - '.gitignore'
+      - 'codey/model-data.json'
       - 'package.json'
       - 'packages/ai/**'
       - 'scripts/check-model-catalog-compat.mjs'
@@ -39,7 +40,13 @@ permissions:
 
 jobs:
   generate:
-    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') }}
+    if: >-
+      (github.event_name != 'schedule' || github.repository == 'earendil-works/pi') &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     env:
       SOURCE_REF: ${{ github.event.workflow_run.head_sha || inputs.source_ref || github.sha }}
@@ -70,7 +77,16 @@ jobs:
       # pi.dev serves the catalog to released pi >= MINIMUM_PI_VERSION. Fail before
       # publishing if the latest release's code cannot handle it.
       - name: Check the model catalog against the latest release
+        if: github.repository == 'earendil-works/pi'
         run: npm run check:model-catalog-compat
+
+      - name: Check the model catalog against Codey's pinned Pi release
+        if: github.repository != 'earendil-works/pi'
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./codey/model-data.json').version")"
+          git fetch --no-tags --depth=1 https://github.com/earendil-works/pi.git "refs/tags/v$version:refs/tags/v$version"
+          npm run check:model-catalog-compat -- --release "$version"
 
       - name: Upload model catalog JSON
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -81,7 +97,7 @@ jobs:
           retention-days: 14
 
   publish:
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    if: ${{ github.repository == 'earendil-works/pi' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
     needs: generate
     runs-on: ubuntu-latest
     environment: pi-model-upload
