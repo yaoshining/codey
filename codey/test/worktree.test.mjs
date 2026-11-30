@@ -20,7 +20,7 @@ const command = `
 `;
 
 function fixture(t) {
-	const parent = realpathSync(mkdtempSync(join(tmpdir(), "codey-worktree-")));
+	const parent = (windows ? realpathSync.native : realpathSync)(mkdtempSync(join(tmpdir(), "codey-worktree-")));
 	t.after(() => rmSync(parent, { recursive: true, force: true }));
 	const cwd = join(parent, projectName);
 	mkdirSync(cwd);

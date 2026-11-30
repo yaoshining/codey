@@ -5,6 +5,9 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const usage = "Usage: codey worktree <task> [--base <ref>] [--path <directory>]";
+const windows = process.platform === "win32";
+const canonical = windows ? realpathSync.native : realpathSync;
+const samePath = (first, second) => windows ? relative(first, second) === "" : first === second;
 const marker = "codey-worktree.json";
 const help = `${usage}
 
@@ -85,7 +88,7 @@ function openRepository(cwd) {
 				env: gitEnv,
 				encoding: "utf8",
 				stdio: ["ignore", "pipe", "pipe"],
-			}).replace(/\n$/, "");
+			}).replace(/\r?\n$/, "");
 		} catch (error) {
 			throw new Error(error.stderr?.trim() || error.message);
 		}
@@ -97,13 +100,13 @@ function openRepository(cwd) {
 		throw new Error(`Unset Git repository overrides before running this command: ${localOverrides.join(", ")}.`);
 	}
 
-	const root = realpathSync(git(["rev-parse", "--show-toplevel"]));
-	const commonDir = realpathSync(git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root));
+	const root = canonical(git(["rev-parse", "--show-toplevel"]));
+	const commonDir = canonical(git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root));
 	return { root, commonDir, git };
 }
 
 function poolPath(create = false) {
-	const home = realpathSync(homedir());
+	const home = canonical(homedir());
 	const codey = join(home, ".codey");
 	const pool = join(codey, "worktrees");
 	for (const dir of [codey, pool]) {
@@ -119,7 +122,7 @@ function registrations({ git, root }) {
 	return git(["worktree", "list", "--porcelain", "-z"], root).split("\0\0").map((record) => {
 		const fields = record.split("\0");
 		return {
-			path: fields[0]?.startsWith("worktree ") ? fields[0].slice(9) : undefined,
+			path: fields[0]?.startsWith("worktree ") ? (windows ? resolve(fields[0].slice(9)) : fields[0].slice(9)) : undefined,
 			branch: fields.find((field) => field.startsWith("branch refs/heads/"))?.slice(18) ?? "(detached)",
 		};
 	}).filter((entry) => entry.path);
@@ -127,10 +130,10 @@ function registrations({ git, root }) {
 
 function privateGitDir(repo, path) {
 	const { git, commonDir } = repo;
-	if (realpathSync(git(["rev-parse", "--show-toplevel"], path)) !== path ||
-		realpathSync(git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)) !== commonDir) return;
-	const gitDir = realpathSync(git(["rev-parse", "--absolute-git-dir"], path));
-	if (dirname(gitDir) === join(commonDir, "worktrees")) return gitDir;
+	if (!samePath(canonical(git(["rev-parse", "--show-toplevel"], path)), canonical(path)) ||
+		!samePath(canonical(git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)), commonDir)) return;
+	const gitDir = canonical(git(["rev-parse", "--absolute-git-dir"], path));
+	if (samePath(dirname(gitDir), join(commonDir, "worktrees"))) return gitDir;
 }
 
 export function listManagedWorktrees(cwd) {
@@ -139,22 +142,22 @@ export function listManagedWorktrees(cwd) {
 }
 
 function managedWorktrees(repo, pool, cwd) {
-	const currentCwd = realpathSync(cwd);
-	const processCwd = realpathSync(process.cwd());
+	const currentCwd = canonical(cwd);
+	const processCwd = canonical(process.cwd());
 	const result = [];
 	for (const entry of registrations(repo)) {
 		const parts = relative(pool, entry.path).split(sep);
 		if (parts.length !== 2 || !/^task-[a-zA-Z0-9]{6}$/.test(parts[0])) continue;
 		if (!lstatSync(join(pool, parts[0]), { throwIfNoEntry: false })?.isDirectory() ||
 			!lstatSync(entry.path, { throwIfNoEntry: false })?.isDirectory()) continue;
-		if (realpathSync(entry.path) !== entry.path) continue;
+		if (!samePath(canonical(entry.path), entry.path)) continue;
 		try {
 			const gitDir = privateGitDir(repo, entry.path);
 			if (!gitDir) continue;
 			const receipt = join(gitDir, marker);
 			if (!lstatSync(receipt, { throwIfNoEntry: false })?.isFile()) continue;
 			const recorded = JSON.parse(readFileSync(receipt, "utf8"));
-			if (recorded.path !== entry.path || recorded.id !== parts[0]) continue;
+			if (typeof recorded.path !== "string" || !samePath(recorded.path, entry.path) || recorded.id !== parts[0]) continue;
 			result.push({
 				...entry,
 				id: parts[0],
@@ -201,7 +204,7 @@ export function createCheckout(request, cwd) {
 	const branch = `codey/${request.task}`;
 	if (request.path !== undefined) {
 		const requested = resolve(cwd, request.path);
-		const path = join(realpathSync(dirname(requested)), basename(requested));
+		const path = join(canonical(dirname(requested)), basename(requested));
 		if (includesPath(poolPath(), path)) throw new Error("Custom checkout paths must be outside managed storage.");
 		return addCheckout(repo, path, branch, commit);
 	}
@@ -229,7 +232,7 @@ function addCheckout(repo, path, branch, commit) {
 	if (lstatSync(path, { throwIfNoEntry: false })) throw new Error(`Destination already exists: ${JSON.stringify(path)}.`);
 	if (includesPath(commonDir, path)) throw new Error("Destination must be outside the shared Git directory.");
 	for (const entry of registrations(repo)) {
-		const existing = lstatSync(entry.path, { throwIfNoEntry: false }) ? realpathSync(entry.path) : entry.path;
+		const existing = lstatSync(entry.path, { throwIfNoEntry: false }) ? canonical(entry.path) : entry.path;
 		if (includesPath(existing, path)) throw new Error(`Destination must be outside existing worktree ${JSON.stringify(existing)}.`);
 	}
 	try {

@@ -12,8 +12,15 @@ test("Windows profiles and OAuth grants retain privacy and can be updated", {
 	skip: process.platform !== "win32", timeout: 120_000,
 }, async (t) => {
 	// Inherit the user's DACL, not any machine-wide temporary-directory ACL.
-	const home = realpathSync(mkdtempSync(join(homedir(), "codey-win-fixture-")));
+	const home = realpathSync.native(mkdtempSync(join(homedir(), "codey-win-fixture-")));
 	t.after(() => rmSync(home, { recursive: true, force: true }));
+	// Hosted runners can inherit extra machine/group grants. Set a known private
+	// DACL on the synthetic home, never on the real profile.
+	const user = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+		"[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], { encoding: "utf8" }).trim();
+	assert.match(user, /^S-1-(?:\d+-)*\d+$/);
+	execFileSync("icacls.exe", [home, "/inheritance:r", "/grant:r", `*${user}:(OI)(CI)F`,
+		"*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]);
 	const store = providerStore(home);
 	const profile = {
 		id: "fixture", displayName: "Fixture", baseUrl: "https://fixture.invalid/v1",

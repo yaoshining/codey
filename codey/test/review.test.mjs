@@ -138,7 +138,7 @@ ModelRegistry.prototype.complete = async function (model, context, options) {
 		return events
 			.filter(({ type, method }) => type === "extension_ui_request" && method === "notify")
 			.map(({ message, notifyType }) => {
-				assert.equal(notifyType, "info");
+				assert.equal(notifyType, "info", message);
 				return message;
 			});
 	};

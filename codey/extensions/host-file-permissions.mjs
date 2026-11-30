@@ -14,15 +14,16 @@ $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $trusted = @($user, 'S-1-5-18', 'S-1-5-32-544')
 if ($acl.GetOwner($sidType).Value -notin $trusted) { exit 1 }
 # Null DACL grants full access to everyone. Do not mistake it for an empty DACL.
-if (-not ($acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access) -match '^D:(?!.*NO_ACCESS_CONTROL)')) { exit 1 }
+if (-not ($null -ne ([Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)).DiscretionaryAcl)) { exit 1 }
 foreach ($ace in $acl.GetAccessRules($true, $true, $sidType)) {
     if ($ace.AccessControlType -ne 'Allow' -or $ace.IdentityReference.Value -in $trusted) { continue }
     # Creator Owner is a placeholder substituted with the child's trusted owner.
     if ($ace.IdentityReference.Value -eq 'S-1-3-0' -and ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
     if ($env:CODEY_ACL_PRIVATE -eq '1') { exit 1 }
     # Write/append, attributes, delete, change permissions/ownership, generic write/all.
-    if (([long]$ace.FileSystemRights -band 0x500D0156L) -ne 0) { exit 1 }
+    if (([long]$ace.FileSystemRights -band 0x500D0156) -ne 0) { exit 1 }
 }
+exit 0
 `;
 
 export function hostFilePermissions(path, stat, privateFile = false) {
