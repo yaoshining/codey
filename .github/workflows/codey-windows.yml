@@ -1,0 +1,46 @@
+name: Codey Windows x64
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['codey/**', 'packages/**', 'package*.json', '.github/workflows/codey-windows.yml']
+  push:
+    branches: [main]
+    paths: ['codey/**', 'packages/**', 'package*.json', '.github/workflows/codey-windows.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      CODEY_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          architecture: x64
+      - name: Exercise pinned installer and installed Windows entry points
+        shell: pwsh
+        run: |
+          $env:CODEY_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'Codey install # test'
+          $env:CODEY_BIN_DIR = Join-Path $env:RUNNER_TEMP 'Codey bin'
+          & ./codey/install.ps1 $env:CODEY_REVISION -NoPathUpdate
+          & ./codey/install.ps1 $env:CODEY_REVISION -NoPathUpdate
+          $env:CODEY_SMOKE_CODEY = Join-Path $env:CODEY_BIN_DIR 'codey.cmd'
+          $env:CODEY_SMOKE_CODEY_T3 = Join-Path $env:CODEY_BIN_DIR 'codey-t3.cmd'
+          node (Join-Path $env:CODEY_INSTALL_DIR "$env:CODEY_REVISION/codey/smoke.mjs")
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise Codey features with Windows runtime
+        env:
+          CODEY_DEBUG_WINDOWS_ACL: "1"
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP "Codey install # test/$env:CODEY_REVISION")
+          node --import ./packages/coding-agent/src/experimental/source-resolver.ts --test codey/test/worktree.test.mjs codey/test/review.test.mjs codey/test/windows-host-settings.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

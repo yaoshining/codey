@@ -1,0 +1,130 @@
+# Install a reviewed Codey commit on native Windows, without touching Pi.
+param(
+    [Parameter(Mandatory = $true, Position = 0)]
+    [ValidatePattern('^[0-9a-f]{40}$')]
+    [string] $Revision,
+    [switch] $NoPathUpdate
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Invoke-Checked([string] $Program, [string[]] $Arguments) {
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Program exited with status $LASTEXITCODE." }
+}
+
+if ($env:OS -ne 'Windows_NT' -or
+    [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') {
+    throw 'This Codey installer requires native Windows x64.'
+}
+foreach ($tool in @('git.exe', 'node.exe', 'npm.cmd', 'tar.exe')) {
+    if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) { throw "$tool is required." }
+}
+$nodeArch = & node.exe -p process.arch
+if ($LASTEXITCODE -ne 0 -or $nodeArch -ne 'x64') { throw 'Node.js x64 is required.' }
+$nodeVersion = & node.exe --version
+if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)' -or
+    [Version]$Matches[1] -lt [Version]'22.19.0') { throw 'Node.js 22.19 or newer is required.' }
+
+$root = $env:CODEY_INSTALL_DIR
+if (-not $root) { $root = Join-Path $env:LOCALAPPDATA 'Codey' }
+$bin = $env:CODEY_BIN_DIR
+if (-not $bin) { $bin = Join-Path $root 'bin' }
+foreach ($dir in @($root, $bin)) {
+    if ($dir -notmatch '^[A-Za-z]:[\\/]') { throw 'Installation directories must be absolute local drive paths.' }
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+}
+$root = (Get-Item -LiteralPath $root).FullName
+$bin = (Get-Item -LiteralPath $bin).FullName
+$checkout = Join-Path $root $Revision
+$stage = Join-Path $root ('.install-' + [guid]::NewGuid().ToString('N'))
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+function Get-Launcher([string] $AliasFlag) {
+    return (@('@echo off', 'rem Codey Windows installer managed entry', 'setlocal DisableDelayedExpansion',
+        ('node "%~dp0codey-bootstrap.mjs"{0} %*' -f $AliasFlag), 'exit /b %errorlevel%', '') -join "`r`n")
+}
+
+function Write-Atomic([string] $Path, [string] $Content) {
+    $pending = Join-Path $bin ('.codey-entry-' + [guid]::NewGuid().ToString('N'))
+    $backup = $pending + '.backup'
+    try {
+        [IO.File]::WriteAllText($pending, $Content, $utf8)
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($pending, $Path, $backup) }
+        else { [IO.File]::Move($pending, $Path) }
+    } finally {
+        foreach ($file in @($pending, $backup)) { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } }
+    }
+}
+
+$entries = @(
+    @{ Name = 'codey.cmd'; Flag = '' },
+    @{ Name = 'codey-t3.cmd'; Flag = ' --codey-t3-entry' }
+)
+foreach ($name in @('codey.cmd', 'codey-t3.cmd', 'codey-bootstrap.mjs', '.codey-current.json')) {
+    $path = Join-Path $bin $name
+    $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    if ($item -and ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+        throw "Refusing to replace $path."
+    }
+}
+foreach ($entry in $entries) {
+    $path = Join-Path $bin $entry.Name
+    if ([IO.File]::Exists($path) -and [IO.File]::ReadAllText($path) -cne (Get-Launcher $entry.Flag)) {
+        throw "Refusing to replace an unrelated command at $path."
+    }
+}
+$bootstrap = Join-Path $bin 'codey-bootstrap.mjs'
+if ([IO.File]::Exists($bootstrap) -and
+    -not [IO.File]::ReadAllText($bootstrap).StartsWith('// Codey Windows installer managed bootstrap.')) {
+    throw "Refusing to replace an unrelated file at $bootstrap."
+}
+$pointer = Join-Path $bin '.codey-current.json'
+if ([IO.File]::Exists($pointer)) {
+    $previous = [IO.File]::ReadAllText($pointer) | ConvertFrom-Json
+    $rootPattern = '^' + [Regex]::Escape($root.TrimEnd([IO.Path]::DirectorySeparatorChar)) +
+        '[\\/][0-9a-f]{40}$'
+    if ($previous.format -ne 'codey-install-v1' -or $previous.checkout -notmatch $rootPattern) {
+        throw "Refusing to replace an unrelated installation pointer at $pointer."
+    }
+}
+try {
+    if (-not (Test-Path -LiteralPath $checkout)) {
+        New-Item -ItemType Directory -Path $stage | Out-Null
+        Invoke-Checked git.exe @('init', '-q', $stage)
+        Invoke-Checked git.exe @('-C', $stage, 'fetch', '--quiet', '--depth', '1', 'https://github.com/yaoshining/codey.git', $Revision)
+        Invoke-Checked git.exe @('-C', $stage, '-c', 'core.longpaths=true', 'checkout', '--quiet', '--detach', 'FETCH_HEAD')
+        $actual = & git.exe -C $stage rev-parse HEAD
+        if ($LASTEXITCODE -ne 0 -or $actual -cne $Revision) { throw 'Fetched commit does not match the requested revision.' }
+        Push-Location -LiteralPath $stage
+        try {
+            Invoke-Checked npm.cmd @('ci', '--ignore-scripts', '--no-audit', '--no-fund')
+            Invoke-Checked node.exe @('codey/hydrate-model-data.mjs')
+            Invoke-Checked node.exe @('codey/smoke.mjs')
+        } finally { Pop-Location }
+        [IO.Directory]::Move($stage, $checkout)
+    } else {
+        $actual = & git.exe -C $checkout rev-parse HEAD
+        if ($LASTEXITCODE -ne 0 -or $actual -cne $Revision) { throw "Unexpected revision at $checkout." }
+        Invoke-Checked node.exe @((Join-Path $checkout 'codey\smoke.mjs'))
+    }
+    $bootstrapSource = Join-Path $checkout 'codey\windows-bootstrap.mjs'
+    Write-Atomic $bootstrap ([IO.File]::ReadAllText($bootstrapSource))
+    foreach ($entry in $entries) {
+        $path = Join-Path $bin $entry.Name
+        if (-not [IO.File]::Exists($path)) { Write-Atomic $path (Get-Launcher $entry.Flag) }
+    }
+    Write-Atomic $pointer (@{ format = 'codey-install-v1'; checkout = $checkout } | ConvertTo-Json -Compress)
+} finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+}
+if (-not $NoPathUpdate) {
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ($bin -notin ($userPath -split ';')) {
+        $newPath = if ($userPath) { $userPath.TrimEnd(';') + ';' + $bin } else { $bin }
+        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+    }
+    Write-Host 'Open a new terminal to use Codey, or add its bin directory to PATH in this terminal.'
+}
+if ($bin -notin ($env:Path -split ';')) { $env:Path = $bin + ';' + $env:Path }
+Write-Host "Installed Codey $Revision at $(Join-Path $bin 'codey.cmd')"

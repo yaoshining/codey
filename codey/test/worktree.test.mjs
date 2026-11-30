@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
+
+const windows = process.platform === "win32";
+const projectName = windows ? "project ' #" : "project ' #?";
 
 const command = `
 	import { runWorktree } from ${JSON.stringify(new URL("../worktree.mjs", import.meta.url).href)};
@@ -17,13 +20,14 @@ const command = `
 `;
 
 function fixture(t) {
-	const parent = realpathSync(mkdtempSync(join(tmpdir(), "codey-worktree-")));
+	const parent = (windows ? realpathSync.native : realpathSync)(mkdtempSync(join(tmpdir(), "codey-worktree-")));
 	t.after(() => rmSync(parent, { recursive: true, force: true }));
-	const cwd = join(parent, "project ' #?");
+	const cwd = join(parent, projectName);
 	mkdirSync(cwd);
 	const env = {
 		PATH: process.env.PATH,
 		HOME: parent,
+		...(windows ? { USERPROFILE: parent, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP } : {}),
 		GIT_CONFIG_NOSYSTEM: "1",
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_OPTIONAL_LOCKS: "0",
@@ -33,6 +37,7 @@ function fixture(t) {
 	git("config", "user.name", "Fixture");
 	git("config", "user.email", "fixture@example.invalid");
 	git("config", "maintenance.auto", "false");
+	git("config", "core.autocrlf", "false");
 	writeFileSync(join(cwd, "tracked"), "base\n");
 	git("add", "tracked");
 	git("commit", "-qm", "baseline");
@@ -63,7 +68,7 @@ test("creates a branch at the requested base and launches from the new root with
 
 	const status = git("status", "--porcelain");
 	const index = readFileSync(join(cwd, ".git/index"));
-	const destination = join(parent, "task ' #? checkout");
+	const destination = join(parent, windows ? "task ' # checkout" : "task ' #? checkout");
 	const result = run("task-one", "--path", destination, "--base", "baseline");
 	assert.equal(result.status, 0, result.stderr);
 	assert.equal(result.stdout.trim(), destination);
@@ -87,7 +92,7 @@ test("rejects invalid bases, directory collisions and existing branches without 
 	const branches = git("branch", "--format=%(refname)");
 	const external = join(parent, "outside");
 	const inside = join(cwd, "inside");
-	symlinkSync(cwd, join(parent, "symlink"), "dir");
+	symlinkSync(cwd, join(parent, "symlink"), windows ? "junction" : "dir");
 
 	for (const [args, expected] of [
 		[["bad", "--base", "missing"], /does not resolve to a commit/],
@@ -138,11 +143,11 @@ test("lists and safely deletes managed checkouts by Git identity", (t) => {
 	assert.equal(rows.length, 2);
 	const id = rows.find((row) => row.includes("codey/managed-a")).split("\t")[0];
 	const bucket = join(parent, ".codey", "worktrees", id);
-	assert.equal(path, join(bucket, "project ' #?"));
+	assert.equal(path, join(bucket, projectName));
 	const child = join(path, "child");
 	const alias = join(parent, "alias");
 	mkdirSync(child);
-	symlinkSync(child, alias, "dir");
+	symlinkSync(child, alias, windows ? "junction" : "dir");
 	for (const here of [path, child, alias]) {
 		const result = runAt(here, "delete", id);
 		assert.equal(result.status, 1, result.stderr);
@@ -180,7 +185,7 @@ test("lists and safely deletes managed checkouts by Git identity", (t) => {
 	assert.equal(existsSync(custom), true);
 	const fromCustom = runAt(custom, "from-custom");
 	assert.equal(fromCustom.status, 0, fromCustom.stderr);
-	assert.equal(fromCustom.stdout.trim().split("/").at(-1), "project ' #?");
+	assert.equal(basename(fromCustom.stdout.trim()), projectName);
 
 	const unmarked = join(parent, ".codey", "worktrees", "task-ABC123", "unmarked");
 	git("worktree", "add", "-qb", "codey/unmarked", unmarked);

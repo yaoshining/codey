@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { codeyVersion } from "./version.mjs";
 
@@ -24,6 +24,16 @@ const cwd = join(temporary, "project");
 const attempts = join(temporary, "network-attempts");
 const oldAgent = join(home, ".pi/agent");
 const newAgent = join(home, ".codey/agent");
+const windows = process.platform === "win32";
+
+function run(entry, args, options) {
+	if (!windows) return spawnSync(entry, args, options);
+	// cmd needs the first/last quote pair for /s and a quoted batch path. All
+	// arguments here are fixed flags, never user input.
+	return spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${entry}" ${args.join(" ")}"`], {
+		...options, windowsVerbatimArguments: true,
+	});
+}
 
 function seedAgent(directory, provider) {
 	mkdirSync(join(directory, "sessions/fixture"), { recursive: true });
@@ -90,16 +100,28 @@ Socket.prototype.connect = function () {
 	);
 	// Do not inherit real config overrides, auth environment or preload scripts.
 	const env = {
-		PATH: `${dirname(process.execPath)}:${process.env.PATH}`,
+		PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
+		...(windows ? {
+			USERPROFILE: home, SystemRoot: process.env.SystemRoot,
+			ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT,
+			TEMP: temporary, TMP: temporary,
+		} : {}),
 		HOME: home,
 		PI_OFFLINE: "1",
 		NO_COLOR: "1",
 		TERM: "dumb",
 		NODE_OPTIONS: `--import=${pathToFileURL(guard).href}`,
 	};
-	const codey = join(root, "codey/bin/codey");
-	const t3 = join(root, "codey/bin/codey-t3");
+	const codey = process.env.CODEY_SMOKE_CODEY ?? join(root, windows ? "codey/bin/codey.cmd" : "codey/bin/codey");
+	const t3 = process.env.CODEY_SMOKE_CODEY_T3 ?? join(root, windows ? "codey/bin/codey-t3.cmd" : "codey/bin/codey-t3");
 	const pi = join(root, "pi-test.sh");
+	function invoke(entry, args, options) {
+		if (!windows || entry !== pi) return run(entry, args, options);
+		return spawnSync(process.execPath, [
+			"--import", pathToFileURL(join(root, "packages/coding-agent/src/experimental/source-resolver.ts")).href,
+			join(root, "packages/coding-agent/src/cli.ts"), ...args,
+		], options);
+	}
 	const piVersion = JSON.parse(readFileSync(join(root, "packages/coding-agent/package.json"), "utf8")).version;
 	for (const [entry, flag, expected] of [
 		[codey, "--version", codeyVersion],
@@ -108,10 +130,16 @@ Socket.prototype.connect = function () {
 		[t3, "--version", piVersion],
 		[pi, "--version", piVersion],
 	]) {
-		const result = spawnSync(entry, [flag], { cwd, env, encoding: "utf8", timeout: 60_000 });
+		const result = invoke(entry, [flag], { cwd, env, encoding: "utf8", timeout: 60_000 });
 		assert.ifError(result.error);
 		assert.equal(result.status, 0, result.stderr);
 		assert.equal(result.stdout.trim(), expected, `${entry} ${flag} returned the wrong version`);
+	}
+	if (windows) {
+		const unsupported = invoke(codey, ["--sandbox", "workspace-write"], { cwd, env, encoding: "utf8" });
+		assert.ifError(unsupported.error);
+		assert.equal(unsupported.status, 78, unsupported.stderr);
+		assert.match(unsupported.stderr, /requires the macOS sandbox/);
 	}
 	const requests = [
 		{ id: "state", type: "get_state" },
@@ -133,7 +161,7 @@ Socket.prototype.connect = function () {
 		[t3, "install-codey"],
 		[pi, "install-pi"],
 	]) {
-		const result = spawnSync(entry, args, { cwd, env, input, encoding: "utf8", timeout: 60_000 });
+		const result = invoke(entry, args, { cwd, env, input, encoding: "utf8", timeout: 60_000 });
 		assert.ifError(result.error);
 		assert.equal(result.status, 0, result.stderr);
 		const responses = result.stdout

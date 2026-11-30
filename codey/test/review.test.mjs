@@ -8,9 +8,11 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+const windows = process.platform === "win32";
 const checkout = fileURLToPath(new URL("../..", import.meta.url));
 const entry = realpathSync(process.env.CODEY_TEST_BIN ?? join(checkout, "codey/bin/codey"));
 const runtime = resolve(dirname(entry), "../..");
+const windowsEntry = join(runtime, "codey/windows.mjs");
 
 test("Codey RPC exposes /review and reviews only bounded Git input without tools or worktree writes", async (t) => {
 	const temporary = mkdtempSync(join(realpathSync(tmpdir()), "codey-review-"));
@@ -20,12 +22,15 @@ test("Codey RPC exposes /review and reviews only bounded Git input without tools
 	const agent = join(home, ".codey/agent");
 	mkdirSync(cwd);
 	mkdirSync(agent, { recursive: true });
-	const env = { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", NO_COLOR: "1" };
+	const env = { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", NO_COLOR: "1",
+		...(windows ? { USERPROFILE: home, SystemRoot: process.env.SystemRoot, TEMP: temporary } : {}),
+	};
 	const git = (...args) => execFileSync("git", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
 	const write = (file, body) => writeFileSync(join(cwd, file), body);
 	git("init", "-b", "main");
 	git("config", "user.email", "fixture@example.invalid");
 	git("config", "user.name", "Review Fixture");
+	git("config", "core.autocrlf", "false");
 	write("tracked.txt", "original\n");
 	write(".gitignore", "ignored.txt\n");
 	git("add", ".");
@@ -86,7 +91,7 @@ ModelRegistry.prototype.complete = async function (model, context, options) {
 `,
 	);
 	const rpc = async (request, flags = []) => {
-		const child = spawn(entry, ["--mode", "rpc", "--no-session", "--no-mcp", "--no-approve", ...flags], {
+		const child = spawn(windows ? process.execPath : entry, [...(windows ? [windowsEntry] : []), "--mode", "rpc", "--no-session", "--no-mcp", "--no-approve", ...flags], {
 			cwd,
 			timeout: 30_000,
 			env: {
@@ -133,7 +138,7 @@ ModelRegistry.prototype.complete = async function (model, context, options) {
 		return events
 			.filter(({ type, method }) => type === "extension_ui_request" && method === "notify")
 			.map(({ message, notifyType }) => {
-				assert.equal(notifyType, "info");
+				assert.equal(notifyType, "info", message);
 				return message;
 			});
 	};

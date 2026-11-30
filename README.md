@@ -35,7 +35,7 @@ cd /path/to/project
 /path/to/codey/codey/bin/codey
 ```
 
-The Codey launcher currently supports macOS and Linux. On Windows, the existing `pi-test.ps1` remains available. Inside the interactive session, run `/login` to set up a supported provider, or follow the [provider setup guide](packages/coding-agent/docs/providers.md).
+For native Windows x64, use the [PowerShell installer](codey/README.md#install-on-windows-x64). It runs the same Codey CLI without WSL or the macOS sandbox. Inside the interactive session, run `/login` to set up a supported provider, or follow the [provider setup guide](packages/coding-agent/docs/providers.md).
 
 ## Extend or automate it
 

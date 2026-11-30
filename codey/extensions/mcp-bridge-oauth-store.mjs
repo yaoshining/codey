@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { constants, closeSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import lockfile from "proper-lockfile";
+import { hostFilePermissions, requirePrivateWindowsDirectory } from "./host-file-permissions.mjs";
 
 export function oauthStatePath(bridge) {
 	const id = createHash("sha256").update(JSON.stringify([bridge.name.toLowerCase(), bridge.url, bridge.pem])).digest("hex");
@@ -11,10 +12,9 @@ export function oauthStatePath(bridge) {
 
 export function bridgeOAuthStore(path) {
 	const folder = dirname(path);
-	const privateOwner = (stat) => stat.uid === process.getuid() && !(stat.mode & 0o077);
 	function secureFolder() {
 		const stat = lstatSync(folder);
-		if (!stat.isDirectory() || !privateOwner(stat)) throw new Error("MCP bridge OAuth needs a private settings directory (mode 0700).");
+		if (!stat.isDirectory() || !hostFilePermissions(folder, stat, true)) throw new Error("MCP bridge OAuth needs a private settings directory (mode 0700).");
 	}
 	return {
 		load() {
@@ -24,7 +24,7 @@ export function bridgeOAuthStore(path) {
 			catch (error) { if (error.code === "ENOENT") return undefined; throw error; }
 			try {
 				const stat = fstatSync(fd);
-				if (!stat.isFile() || !privateOwner(stat) || stat.size > 128 * 1024) throw new Error("Invalid private MCP bridge OAuth credential file.");
+				if (!stat.isFile() || !hostFilePermissions(path, stat, true) || stat.size > 128 * 1024) throw new Error("Invalid private MCP bridge OAuth credential file.");
 				return JSON.parse(readFileSync(fd, "utf8"));
 			} finally { closeSync(fd); }
 		},
@@ -34,6 +34,7 @@ export function bridgeOAuthStore(path) {
 			if (Buffer.byteLength(data) > 128 * 1024) throw new Error("MCP bridge OAuth grant is too large.");
 			const temp = mkdtempSync(join(folder, ".oauth-write-"));
 			try {
+				requirePrivateWindowsDirectory(temp);
 				const file = join(temp, "grant");
 				writeFileSync(file, data, { flag: "wx", mode: 0o600 });
 				renameSync(file, path);

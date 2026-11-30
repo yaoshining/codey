@@ -5,6 +5,7 @@ import { lockSync } from "proper-lockfile";
 import { authentication, protocols, supportedEffortValues, validModelId } from "./provider-protocols.mjs";
 import { authorizedProviderEndpoint } from "./provider-endpoint.mjs";
 import { validateModelLimits } from "./provider-limits.mjs";
+import { hostFilePermissions, requirePrivateWindowsDirectory } from "./host-file-permissions.mjs";
 
 const validName = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const validId = /^[a-z][a-z0-9_-]{0,39}$/;
@@ -35,7 +36,7 @@ function read(path, privateFile = false) {
 	catch (error) { if (error.code === "ENOENT") return undefined; throw error; }
 	try {
 		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > (privateFile ? 256 * 1024 : 4 * 1024 * 1024) || stat.uid !== process.getuid() || (stat.mode & (privateFile ? 0o077 : 0o022))) {
+		if (!stat.isFile() || stat.size > (privateFile ? 256 * 1024 : 4 * 1024 * 1024) || !hostFilePermissions(path, stat, privateFile)) {
 			throw new Error("Provider settings must use user-owned files with safe permissions.");
 		}
 		return readFileSync(fd, "utf8");
@@ -73,7 +74,7 @@ export function providerStore(home, workspace) {
 			}
 			const stat = lstatSync(path, { throwIfNoEntry: false });
 			if (!stat) return false;
-			if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o022)) {
+			if (!stat.isDirectory() || !hostFilePermissions(path, stat)) {
 				throw new Error("Provider settings require user-owned host directories without group or public write access.");
 			}
 		}
@@ -107,6 +108,7 @@ export function providerStore(home, workspace) {
 	function write(target, profile, creating) {
 		const temp = mkdtempSync(join(folder, ".write-"));
 		try {
+			requirePrivateWindowsDirectory(temp);
 			const staged = join(temp, "profile");
 			writeFileSync(staged, `${JSON.stringify(profile, null, 2)}\n`, { mode: 0o600, flag: "wx" });
 			if (creating) linkSync(staged, target);

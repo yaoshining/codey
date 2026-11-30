@@ -58,7 +58,7 @@ async function collectDiff(cwd, base, signal) {
 		if (!ref) throw new Error(`No local or remote-tracking branch named "${base}".`);
 		const ancestor = (await git(["merge-base", ref, "HEAD"])).trim();
 		// Keep Git out of the worktree and use an empty index even for attribute lookup.
-		const gitDir = (await git(["rev-parse", "--absolute-git-dir"])).replace(/\n$/, "");
+		const gitDir = (await git(["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
 		settings.push(`--git-dir=${gitDir}`, "--bare");
 		env.GIT_INDEX_FILE = "/dev/null";
 		env.GIT_ATTR_SOURCE = "HEAD";
@@ -66,7 +66,7 @@ async function collectDiff(cwd, base, signal) {
 		return { patches: patch ? [{ kind: "Committed changes since merge base", patch }] : [], skipped: 0 };
 	}
 
-	const root = (await git(["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
+	const root = (await git(["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, "");
 	// Git can invoke a configured clean filter while comparing the worktree to the index.
 	const filters = await git(
 		["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process|required)$"],
