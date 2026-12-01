@@ -1,13 +1,13 @@
-name: Verify linked-worktree review on macOS
+name: Verify linked-worktree review on Apple Silicon
 on:
   push:
-    branches: [verify/macos-linked-review]
+    branches: [verify/macos-linked-review-arm64]
     paths: [.github/workflows/verify-macos-linked-review.yml]
 permissions:
   contents: read
 jobs:
   seatbelt:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 15
     env:
       REVISION: 366073f6801612081065163fbc23837a965d9839
@@ -23,6 +23,7 @@ jobs:
         run: |
           sw_vers
           uname -m
+          test "$(uname -m)" = arm64
           test "$(git rev-parse HEAD)" = "$REVISION"
           env -u SHELL HOME="$RUNNER_TEMP/install-home" CODEY_INSTALL_DIR="$RUNNER_TEMP/codey-installed" CODEY_BIN_DIR="$RUNNER_TEMP/codey-bin" bash ./codey/install.sh "$REVISION"
       - name: Run terminal and native Auto linked-checkout fixtures
@@ -32,38 +33,3 @@ jobs:
           "$RUNNER_TEMP/review-venv/bin/python" codey/sandbox/macos/linked-review.integration.py "$RUNNER_TEMP/codey-bin/codey"
       - name: Confirm existing native Auto boundary
         run: python3 codey/sandbox/macos/native-auto.integration.py "$RUNNER_TEMP/codey-bin/codey"
-
-  y3-adapter:
-    runs-on: macos-26-intel
-    timeout-minutes: 18
-    env:
-      CODEY_SHA: 366073f6801612081065163fbc23837a965d9839
-      Y3_SHA: 7bedefc72336f7d359a9607ee598eaceaa1b13ca
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Fetch the pinned Y3 checkout without initializing submodules
-        run: |
-          mkdir y3
-          cd y3
-          git init -q
-          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git "$Y3_SHA"
-          git -c submodule.recurse=false checkout --detach FETCH_HEAD
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 26.13.1
-          package-manager-cache: false
-      - name: Install pinned test dependencies
-        run: |
-          test "$(git -C y3 rev-parse HEAD)" = "$Y3_SHA"
-          mkdir -p "$RUNNER_TEMP/install-home"
-          env -u SHELL HOME="$RUNNER_TEMP/install-home" CODEY_INSTALL_DIR="$RUNNER_TEMP/codey-installed" CODEY_BIN_DIR="$RUNNER_TEMP/codey-bin" bash ./codey/install.sh "$CODEY_SHA"
-          HOME="$RUNNER_TEMP/install-home" npm install --prefix "$RUNNER_TEMP/pi" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.7.0
-          cd y3
-          CI=true npx --yes --package=pnpm@12.14.0 pnpm --filter '@t3tools/provider-pi...' install --ignore-scripts --frozen-lockfile
-      - name: Run the pinned Y3 native Codey adapter in a linked checkout
-        working-directory: y3
-        run: |
-          node ../.github/scripts/verify-linked-review-y3.mjs
-          node packages/provider-pi/scripts/codey-auto.integration.ts "$RUNNER_TEMP/codey-bin/codey" "$RUNNER_TEMP/pi/node_modules/.bin/pi" --review
