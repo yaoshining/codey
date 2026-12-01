@@ -35,7 +35,9 @@ def run(binary):
     with tempfile.TemporaryDirectory(prefix="codey-linked-review-") as tmp, \
          ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         root = Path(tmp).resolve()
-        source, linked, home = root / "main checkout", root / "linked checkout", root / "home"
+        source, home = root / "main checkout", root / "fixture home"
+        linked = home / ".codey/worktrees/task-Ab0123/linked checkout"
+        linked.parent.mkdir(parents=True)
         source.mkdir()
         agent = home / ".codey/agent"
         agent.mkdir(parents=True)

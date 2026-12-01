@@ -1,6 +1,6 @@
 // Collect bounded Git patches inside the review-only Seatbelt worker.
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { TextDecoder } from "node:util";
 
@@ -11,7 +11,7 @@ const privateKey = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 const oid = /^[0-9a-f]{40}$/;
 export const unsupportedReviewCheckout = "Review requires a local Git checkout or a registered linked worktree.";
 
-function boundedFile(root, path, max, { optional = false, hardLinks = false } = {}) {
+function boundedFile(root, path, max, { optional = false, hardLinks = false, copyTo } = {}) {
 	const parts = path.split("/");
 	let file = root;
 	for (const part of parts.slice(0, -1)) {
@@ -33,7 +33,13 @@ function boundedFile(root, path, max, { optional = false, hardLinks = false } = 
 		}
 		const buffer = Buffer.alloc(opened.size > max ? 0 : opened.size + 1);
 		if (!buffer.length || readSync(fd, buffer) !== opened.size) throw new Error("A file changed during review. Try again.");
-		return buffer.subarray(0, opened.size);
+		const contents = buffer.subarray(0, opened.size);
+		if (copyTo) {
+			writeFileSync(copyTo, contents);
+			// Git uses the index timestamp to detect same-tick changes in the checkout.
+			utimesSync(copyTo, opened.atimeMs / 1000, opened.mtimeMs / 1000);
+		}
+		return contents;
 	} finally {
 		closeSync(fd);
 	}
@@ -171,8 +177,7 @@ export function collectSandboxReview(workspace, git, tempRoot, expected) {
 			}
 		} else {
 			// Bind Git to the checked index bytes even if another process replaces the registration's index.
-			const index = boundedFile(indexDir, "index", indexLimit);
-			writeFileSync(env.GIT_INDEX_FILE, index);
+			boundedFile(indexDir, "index", indexLimit, { copyTo: env.GIT_INDEX_FILE });
 		}
 		const raw = ["--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", "--"];
 		const staged = rawChanges(decode.decode(run(["diff", "--cached", "--ignore-submodules=dirty", ...raw])), "Staged changes");
