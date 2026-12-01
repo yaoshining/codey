@@ -28,6 +28,7 @@ export const nativeAutoVersion = 1;
 
 export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephemeral, model, createSession, wireWrite, sandbox, nativeAuto }) {
 	const open = sandboxRpcSessions(home, workspace, ephemeral, nativeAuto);
+	const supportsReview = nativeAuto?.toolsEnabled === true;
 	let session, speed, unsubscribe, release, turn, mutation, closing = false;
 
 	async function replace(path, selected) {
@@ -162,9 +163,10 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					messageCount: session.messages.length, pendingMessageCount: 0,
 					...(nativeAuto ? { codeyNativeAuto: { version: nativeAutoVersion, backend: "seatbelt",
 						policy: "workspace-write", workspace, toolsEnabled: nativeAuto.toolsEnabled },
-						codeyCurrentReviewVersion: 1, codeyServiceTierVersion: codexSpeedVersion } : {}),
+						codeyServiceTierVersion: codexSpeedVersion } : {}),
+					...(supportsReview ? { codeyCurrentReviewVersion: 1 } : {}),
 				};
-			case "get_commands": return { commands: nativeAuto
+			case "get_commands": return { commands: supportsReview
 				? [{ name: "review", description: "Review current changes in the sandbox", source: "builtin" }]
 				: [] };
 			case "get_available_models": return { models: runtime.getAvailableSnapshot().map((model) => wireModel(model, nativeAuto && runtime.isUsingOAuth(model.provider))) };
@@ -193,7 +195,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 				if (request.streamingBehavior !== undefined && !["steer", "followUp"].includes(request.streamingBehavior)) {
 					throw new Error("Invalid streaming behavior.");
 				}
-				if (nativeAuto && message.trim() === "/review") return startReview(id);
+				if (supportsReview && message.trim() === "/review") return startReview(id);
 				if (/^\s*[/!@]/.test(message)) throw new Error("Slash commands, manual shell commands and attachments are unavailable in sandbox RPC.");
 				if (!selectedModel()) throw new Error("No model available. Configure login in ordinary Codey and restart the sandbox.");
 				const active = { cancelled: false };

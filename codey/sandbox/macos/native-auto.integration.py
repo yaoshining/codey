@@ -79,6 +79,9 @@ def run(binary):
             with Rpc(binary, [*native, "--no-tools", "--no-session"], project, env) as discovery:
                 state = discovery.request("get_state")
                 assert state["codeyNativeAuto"]["toolsEnabled"] is False and "sessionFile" not in state
+                assert "codeyCurrentReviewVersion" not in state
+                assert discovery.request("get_commands") == {"commands": []}
+                discovery.request("prompt", message="/review", succeeds=False)
                 assert discovery.request("get_available_models")["models"][0]["id"] == "fixture"
             with Rpc(binary, ordinary, project, env) as regular:
                 state = regular.request("get_state")
