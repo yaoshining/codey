@@ -1,5 +1,4 @@
 // Serve an explicit subset of Pi JSONL on the isolated SDK session.
-import { stripVTControlCharacters } from "node:util";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { THINKING_LEVEL_OPTIONS } from "../../../packages/coding-agent/src/core/defaults.ts";
 import { toJsonEvent } from "../../../packages/coding-agent/src/modes/json-event.ts";
@@ -7,12 +6,11 @@ import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/
 import { codexSpeedTiers, codexSpeedVersion, createCodexSpeed } from "../../extensions/codex-speed.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
-import { streamCurrentReview } from "./review.mjs";
+import { appendReviewDelta, reviewReportEvents, streamCurrentReview } from "./review.mjs";
 import { SandboxRpcResumeError, sandboxRpcSessions } from "./rpc-sessions.mjs";
 
 const maxRequest = 256 * 1024;
 const maxOutput = 16 * 1024 * 1024;
-const maxReviewReport = 32 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const extraFields = new Map([
 	["prompt", ["message", "streamingBehavior"]], ["set_model", ["provider", "modelId"]],
@@ -102,26 +100,18 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 			output({ type: "extension_ui_request", method: "notify", message, notifyType });
 		notify(">> Code review started: current changes <<");
 		let report = "";
-		let truncated = false;
+		let failure;
 		active.done = streamCurrentReview({
 			sandbox, runtime, model: selectedModel(), signal: reviewController.signal,
 			onDelta(value) {
-				const clean = stripVTControlCharacters(value).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
-				// Bound the JSONL event even if the provider ignores maxTokens.
-				const room = maxReviewReport - report.length;
-				truncated ||= clean.length > room;
-				report += clean.slice(0, room);
-				return clean.length > 0;
+				const previousLength = report.length;
+				report = appendReviewDelta(report, value);
+				return report.length > previousLength;
 			},
-		}).then((notice) => {
+		}).then(({ result, notice }) => {
 			if (active.cancelled) return;
-			if (report) {
-				// Use the ordinary assistant row for the report, not an expandable notice.
-				output({ type: "message_start", message: { role: "assistant" } });
-				output({ type: "message_update", assistantMessageEvent: {
-					type: "text_end", contentIndex: 0, content: truncated ? `${report}\n\n[Review output truncated]` : report,
-				} });
-				output({ type: "message_end", message: { role: "assistant" } });
+			if (result) {
+				for (const event of reviewReportEvents(result, report)) output(event);
 			}
 			if (notice) notify(notice);
 		}, (error) => {
@@ -131,12 +121,13 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 				message === "Review requires a workspace rooted at a local Git checkout with its own .git directory. Linked worktrees are unavailable."
 				? message : "Could not collect or review current changes within the sandbox limits.";
 			notify(reason, "error");
-			output({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: reason } });
+			failure = reason;
 		}).finally(() => {
 			if (active.cancelled) notify("Code review canceled.");
 			notify("<< Code review finished >>");
 			turn = undefined;
-			respond(id, "prompt", { disposition: "handled" });
+			if (failure) fail(id, "prompt", failure);
+			else respond(id, "prompt", { disposition: "handled" });
 			output({ type: "agent_settled", aborted: active.cancelled });
 		});
 	}

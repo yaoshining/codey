@@ -314,13 +314,13 @@ async function reviewChanges(sandbox, runtime, model, signal) {
 		let wroteText = false;
 		let notice;
 		try {
-			notice = await streamCurrentReview({ sandbox, runtime, model, signal, onDelta(value) {
+			({ notice } = await streamCurrentReview({ sandbox, runtime, model, signal, onDelta(value) {
 				const delta = display(value);
 				if (!delta) return false;
 				process.stdout.write(delta);
 				wroteText = true;
 				return true;
-			} });
+			} }));
 		} finally {
 			if (wroteText) process.stdout.write("\n");
 		}
