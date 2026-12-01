@@ -13,7 +13,6 @@ import { takeOverStdout } from "../../../packages/coding-agent/src/core/output-g
 import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/jsonl.ts";
 import { styleInfo, styleReviewMarker } from "../../branding.mjs";
 import { askUserTool } from "../../extensions/ask-user.mjs";
-import { reviewSystemPrompt } from "../../extensions/review.mjs";
 import { taskListTool } from "../../extensions/task-list.mjs";
 import { runSandboxAcp } from "./acp.mjs";
 import { manageSkillTrust } from "./acp-skills.mjs";
@@ -23,6 +22,7 @@ import { projectDomains } from "./project-domains.mjs";
 import { finalizedQuestionText, sandboxQuestionExtensions, terminalQuestion } from "./questions.mjs";
 import { openSeatbelt, SeatbeltUnavailableError, validateWorkspaceRoots } from "./seatbelt.mjs";
 import { nativeAutoVersion, runSandboxRpc } from "./rpc.mjs";
+import { streamCurrentReview } from "./review.mjs";
 import { toolDefinitions } from "./tools.mjs";
 import { worktreeMenu } from "./worktree-menu.mjs";
 
@@ -272,7 +272,7 @@ async function launch() {
 			finishedStartup();
 			if (values.extension) console.error("Codey macOS sandbox: T3's injected extension is disabled.");
 			return await runSandboxRpc({
-				workspace, home, runtime, launchPath: values.session, ephemeral: values["no-session"], model, wireWrite,
+				workspace, home, runtime, launchPath: values.session, ephemeral: values["no-session"], model, wireWrite, sandbox: initial,
 				nativeAuto: nativeAuto ? { toolsEnabled: !values["no-tools"] } : undefined,
 				createSession: (manager, currentModel, codexSpeed) =>
 					newSession(workspace, initial, manager, currentModel, [], undefined, codexSpeed),
@@ -311,33 +311,20 @@ async function launch() {
 async function reviewChanges(sandbox, runtime, model, signal) {
 	console.log(styleReviewMarker(">> Code review started: current changes <<"));
 	try {
-		const { patches } = await sandbox.review(signal);
-		if (!patches.length) return console.log("No changes to review.");
-		if (!model) throw new Error(noModel);
-		const deadline = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
-		const response = runtime.stream(model, {
-			systemPrompt: reviewSystemPrompt,
-			messages: [{ role: "user", content: JSON.stringify(patches), timestamp: Date.now() }],
-			tools: [],
-		}, { maxTokens: 4096, cacheRetention: "none", signal: deadline });
 		let wroteText = false;
+		let notice;
 		try {
-			for await (const event of response) {
-				deadline.throwIfAborted();
-				if (event.type !== "text_delta") continue;
-				const delta = display(event.delta);
-				if (!delta) continue;
+			notice = await streamCurrentReview({ sandbox, runtime, model, signal, onDelta(value) {
+				const delta = display(value);
+				if (!delta) return false;
 				process.stdout.write(delta);
 				wroteText = true;
-			}
+				return true;
+			} });
 		} finally {
 			if (wroteText) process.stdout.write("\n");
 		}
-		deadline.throwIfAborted();
-		const result = await response.result();
-		if (result.stopReason === "error" || result.stopReason === "aborted") throw new Error("The model request failed.");
-		if (!wroteText) console.log("The model returned no review text.");
-		if (result.stopReason === "length") console.log("The model reached its output limit.");
+		if (notice) console.log(notice);
 	} catch (error) {
 		console.log(signal.aborted ? "Code review canceled." : `Review could not finish: ${display(error.message)}`);
 	} finally {

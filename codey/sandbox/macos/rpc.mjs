@@ -1,4 +1,5 @@
 // Serve an explicit subset of Pi JSONL on the isolated SDK session.
+import { stripVTControlCharacters } from "node:util";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { THINKING_LEVEL_OPTIONS } from "../../../packages/coding-agent/src/core/defaults.ts";
 import { toJsonEvent } from "../../../packages/coding-agent/src/modes/json-event.ts";
@@ -6,10 +7,12 @@ import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/
 import { codexSpeedTiers, codexSpeedVersion, createCodexSpeed } from "../../extensions/codex-speed.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
+import { streamCurrentReview } from "./review.mjs";
 import { SandboxRpcResumeError, sandboxRpcSessions } from "./rpc-sessions.mjs";
 
 const maxRequest = 256 * 1024;
 const maxOutput = 16 * 1024 * 1024;
+const maxReviewReport = 32 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const extraFields = new Map([
 	["prompt", ["message", "streamingBehavior"]], ["set_model", ["provider", "modelId"]],
@@ -23,7 +26,7 @@ const commands = new Set([
 
 export const nativeAutoVersion = 1;
 
-export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephemeral, model, createSession, wireWrite, nativeAuto }) {
+export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephemeral, model, createSession, wireWrite, sandbox, nativeAuto }) {
 	const open = sandboxRpcSessions(home, workspace, ephemeral, nativeAuto);
 	let session, speed, unsubscribe, release, turn, mutation, closing = false;
 
@@ -60,7 +63,10 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		});
 	}
 	function stopTurn() {
-		if (turn) turn.cancelled = true;
+		if (turn) {
+			turn.cancelled = true;
+			turn.reviewController?.abort();
+		}
 		return session?.abort();
 	}
 	function disconnect() {
@@ -87,6 +93,53 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		output({ id, type: "response", command, success: false, error });
 	}
 
+	function startReview(id) {
+		const reviewController = new AbortController();
+		const active = { cancelled: false, reviewController };
+		turn = active;
+		const notify = (message, notifyType = "info") =>
+			output({ type: "extension_ui_request", method: "notify", message, notifyType });
+		notify(">> Code review started: current changes <<");
+		let report = "";
+		let truncated = false;
+		active.done = streamCurrentReview({
+			sandbox, runtime, model: selectedModel(), signal: reviewController.signal,
+			onDelta(value) {
+				const clean = stripVTControlCharacters(value).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+				// Bound the JSONL event even if the provider ignores maxTokens.
+				const room = maxReviewReport - report.length;
+				truncated ||= clean.length > room;
+				report += clean.slice(0, room);
+				return clean.length > 0;
+			},
+		}).then((notice) => {
+			if (active.cancelled) return;
+			if (report) {
+				// Use the ordinary assistant row for the report, not an expandable notice.
+				output({ type: "message_start", message: { role: "assistant" } });
+				output({ type: "message_update", assistantMessageEvent: {
+					type: "text_end", contentIndex: 0, content: truncated ? `${report}\n\n[Review output truncated]` : report,
+				} });
+				output({ type: "message_end", message: { role: "assistant" } });
+			}
+			if (notice) notify(notice);
+		}, (error) => {
+			if (active.cancelled) return;
+			const message = error?.message;
+			const reason = message === "The model request failed." || message?.startsWith("No models available.") ||
+				message === "Review requires a workspace rooted at a local Git checkout with its own .git directory. Linked worktrees are unavailable."
+				? message : "Could not collect or review current changes within the sandbox limits.";
+			notify(reason, "error");
+			output({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: reason } });
+		}).finally(() => {
+			if (active.cancelled) notify("Code review canceled.");
+			notify("<< Code review finished >>");
+			turn = undefined;
+			respond(id, "prompt", { disposition: "handled" });
+			output({ type: "agent_settled", aborted: active.cancelled });
+		});
+	}
+
 	function selectedModel() {
 		const current = session.model;
 		return current && runtime.hasConfiguredAuth(current.provider) ? current : undefined;
@@ -109,9 +162,11 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					messageCount: session.messages.length, pendingMessageCount: 0,
 					...(nativeAuto ? { codeyNativeAuto: { version: nativeAutoVersion, backend: "seatbelt",
 						policy: "workspace-write", workspace, toolsEnabled: nativeAuto.toolsEnabled },
-						codeyServiceTierVersion: codexSpeedVersion } : {}),
+						codeyCurrentReviewVersion: 1, codeyServiceTierVersion: codexSpeedVersion } : {}),
 				};
-			case "get_commands": return { commands: [] };
+			case "get_commands": return { commands: nativeAuto
+				? [{ name: "review", description: "Review current changes in the sandbox", source: "builtin" }]
+				: [] };
 			case "get_available_models": return { models: runtime.getAvailableSnapshot().map((model) => wireModel(model, nativeAuto && runtime.isUsingOAuth(model.provider))) };
 			case "get_available_thinking_levels": return { levels: session.getAvailableThinkingLevels() };
 			case "get_messages": return { messages: session.messages };
@@ -135,10 +190,11 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		switch (type) {
 			case "prompt": {
 				const message = stringField(request.message, "message", maxRequest);
-				if (/^\s*[/!@]/.test(message)) throw new Error("Slash commands, manual shell commands and attachments are unavailable in sandbox RPC.");
 				if (request.streamingBehavior !== undefined && !["steer", "followUp"].includes(request.streamingBehavior)) {
 					throw new Error("Invalid streaming behavior.");
 				}
+				if (nativeAuto && message.trim() === "/review") return startReview(id);
+				if (/^\s*[/!@]/.test(message)) throw new Error("Slash commands, manual shell commands and attachments are unavailable in sandbox RPC.");
 				if (!selectedModel()) throw new Error("No model available. Configure login in ordinary Codey and restart the sandbox.");
 				const active = { cancelled: false };
 				turn = active;
