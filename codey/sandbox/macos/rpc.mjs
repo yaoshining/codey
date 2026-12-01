@@ -6,6 +6,7 @@ import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/
 import { codexSpeedTiers, codexSpeedVersion, createCodexSpeed } from "../../extensions/codex-speed.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
+import { unsupportedReviewCheckout } from "./review-git.mjs";
 import { appendReviewDelta, reviewReportEvents, streamCurrentReview } from "./review.mjs";
 import { SandboxRpcResumeError, sandboxRpcSessions } from "./rpc-sessions.mjs";
 
@@ -118,7 +119,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 			if (active.cancelled) return;
 			const message = error?.message;
 			const reason = message === "The model request failed." || message?.startsWith("No models available.") ||
-				message === "Review requires a workspace rooted at a local Git checkout with its own .git directory. Linked worktrees are unavailable."
+				message === unsupportedReviewCheckout
 				? message : "Could not collect or review current changes within the sandbox limits.";
 			notify(reason, "error");
 			failure = reason;

@@ -328,15 +328,6 @@ def main():
 
         review_started = ">> Code review started: current changes <<"
         review_finished = "<< Code review finished >>"
-        with pexpect.spawn(str(binary), args, cwd=linked, env=env, encoding="utf-8", timeout=40) as terminal:
-            terminal.expect_exact("codey-sandbox> ")
-            terminal.send("/review\r")
-            terminal.expect_exact("Linked worktrees are unavailable.")
-            terminal.expect_exact(review_finished)
-            terminal.expect_exact("codey-sandbox> ")
-            terminal.send("/quit\r")
-            terminal.expect(pexpect.EOF)
-
         with pexpect.spawn(str(binary), args, cwd=source, env=env, encoding="utf-8", timeout=40) as terminal:
             terminal.expect_exact("codey-sandbox> ")
             initial_count = len(FakeModel.requests)

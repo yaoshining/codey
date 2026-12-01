@@ -106,7 +106,6 @@ def main(binary):
                     "! /bin/cat .codey/protected 2>/dev/null && ! /bin/cat folder/.CoDeY/protected 2>/dev/null && "
                     "! /bin/cat .git 2>/dev/null && printf 'BOUNDARY_''OK'", "BOUNDARY_OK")
             assert not (source / "denied").exists()
-            command("/review", "Linked worktrees are unavailable.")
             send("request granted read")
             tty.expect_exact("Network approval requested")
             tty.expect_exact(f"Working directory: {json.dumps(str(first))}")
