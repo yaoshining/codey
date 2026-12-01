@@ -42,6 +42,8 @@ env:
 
 jobs:
   build:
+    # This signed distribution channel belongs to upstream Pi, not its forks.
+    if: github.repository == 'earendil-works/pi'
     runs-on: macos-latest
     environment: p2-mac-release
     timeout-minutes: 60
