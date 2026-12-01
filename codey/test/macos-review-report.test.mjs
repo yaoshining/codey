@@ -37,3 +37,23 @@ for (const kind of ["delta-only", "final-only"]) {
 		assert.deepEqual(events[4].message, { ...result, content: [{ type: "text", text }] });
 	});
 }
+
+test("Review report caps final and fallback UTF-8 text at the same complete character", () => {
+	const prefix = "中".repeat(10_900);
+	const tail = "🙂".repeat(100);
+	const fallback = appendReviewDelta(appendReviewDelta(prefix, tail), "ignored after overflow");
+	const parts = [{ type: "text", text: prefix }, { type: "text", text: tail },
+		{ type: "text", text: "ignored after overflow" }];
+	const finalEvents = reviewReportEvents({ ...result, content: parts }, "");
+	assert.deepEqual(reviewReportEvents({ ...result, content: [] }, fallback), finalEvents);
+	const output = finalEvents.at(-1).message.content[0].text;
+	assert.ok(Buffer.byteLength(output) <= 32 * 1024);
+	assert.match(output, /^中+🙂+\n\n\[Review output truncated\]$/u);
+	assert.equal(finalEvents[2].assistantMessageEvent.delta, output);
+});
+
+test("Review report preserves ASCII at the exact byte limit", () => {
+	const text = "x".repeat(32 * 1024);
+	const events = reviewReportEvents({ ...result, content: [{ type: "text", text }] }, "");
+	assert.equal(events.at(-1).message.content[0].text, text);
+});

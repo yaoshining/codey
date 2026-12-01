@@ -35,6 +35,19 @@ export async function streamCurrentReview({ sandbox, runtime, model, signal, onD
 }
 
 const maxReviewReport = 32 * 1024;
+const truncationNotice = "\n\n[Review output truncated]";
+const truncationSentinel = "\0"; // reviewText removes NUL from model output.
+
+function utf8Prefix(value, room) {
+	if (Buffer.byteLength(value) <= room) return value;
+	let end = 0;
+	for (const character of value) {
+		room -= Buffer.byteLength(character);
+		if (room < 0) break;
+		end += character.length;
+	}
+	return value.slice(0, end);
+}
 
 function reviewText(value) {
 	return stripVTControlCharacters(value).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
@@ -43,21 +56,16 @@ function reviewText(value) {
 /** Emit standard Pi assistant events with identical text in the delta and final message. */
 export function reviewReportEvents(result, fallback) {
 	let report = "";
-	let truncated = false;
 	for (const block of result.content) {
 		if (block.type !== "text") continue;
-		const clean = reviewText(block.text);
-		const room = maxReviewReport - report.length;
-		report += clean.slice(0, room);
-		truncated ||= clean.length > room;
-		if (truncated) break;
+		report = appendReviewDelta(report, block.text);
+		if (report.endsWith(truncationSentinel)) break;
 	}
-	if (!report) {
-		report = fallback.slice(0, maxReviewReport);
-		truncated = fallback.length > maxReviewReport;
-	}
+	report ||= fallback;
 	if (!report) return [];
-	const text = truncated ? `${report}\n\n[Review output truncated]` : report;
+	const text = report.endsWith(truncationSentinel)
+		? utf8Prefix(report.slice(0, -1), maxReviewReport - Buffer.byteLength(truncationNotice)) + truncationNotice
+		: report;
 	const { api, provider, model, usage, stopReason, timestamp } = result;
 	const message = { role: "assistant", api, provider, model, usage, stopReason, timestamp,
 		content: [{ type: "text", text }] };
@@ -70,7 +78,11 @@ export function reviewReportEvents(result, fallback) {
 	];
 }
 
-/** Clean and bound a delta-only fallback, reserving one extra character as a truncation sentinel. */
+/** Clean and bound a delta-only fallback, remembering if later text must be discarded. */
 export function appendReviewDelta(fallback, delta) {
-	return fallback + reviewText(delta).slice(0, maxReviewReport + 1 - fallback.length);
+	if (fallback.endsWith(truncationSentinel)) return fallback;
+	const clean = reviewText(delta);
+	const room = maxReviewReport - Buffer.byteLength(fallback);
+	const prefix = utf8Prefix(clean, room);
+	return fallback + prefix + (prefix.length < clean.length ? truncationSentinel : "");
 }
