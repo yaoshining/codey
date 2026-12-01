@@ -79,6 +79,9 @@ def run(binary):
             with Rpc(binary, [*native, "--no-tools", "--no-session"], project, env) as discovery:
                 state = discovery.request("get_state")
                 assert state["codeyNativeAuto"]["toolsEnabled"] is False and "sessionFile" not in state
+                assert "codeyCurrentReviewVersion" not in state
+                assert discovery.request("get_commands") == {"commands": []}
+                discovery.request("prompt", message="/review", succeeds=False)
                 assert discovery.request("get_available_models")["models"][0]["id"] == "fixture"
             with Rpc(binary, ordinary, project, env) as regular:
                 state = regular.request("get_state")
@@ -96,7 +99,62 @@ def run(binary):
                 auto.request("switch_session", sessionPath=old, succeeds=False)
                 auto.request("extension_ui_response", succeeds=False)
                 auto.request("bash", command="echo unavailable", succeeds=False)
+                assert state["codeyCurrentReviewVersion"] == 1
+                assert [item["name"] for item in auto.request("get_commands")["commands"]] == ["review"]
+                for message in ("/review main", "/worktree", "!echo bad", "@secret"):
+                    auto.request("prompt", message=message, succeeds=False)
+                auto.request("prompt", message="/review", images=[], succeeds=False)
                 assert not Model.requests
+                for args in (["init", "-q"], ["config", "user.name", "Fixture"],
+                             ["config", "user.email", "fixture@example.invalid"]):
+                    subprocess.run(["git", *args], cwd=project, env=env, check=True)
+                tracked = project / "review-fixture.txt"
+                tracked.write_text("before review\n")
+                subprocess.run(["git", "add", tracked.name], cwd=project, env=env, check=True)
+                subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"],
+                               cwd=project, env=env, check=True)
+                # The boundary fixture's .env must not be included as an untracked review candidate.
+                (project / ".git" / "info" / "exclude").write_text(".env\n")
+                index = (project / ".git" / "index").read_bytes()
+                mark = len(auto.seen)
+                assert auto.request("prompt", message="/review") == {"disposition": "handled"}
+                auto.until(lambda frame: frame.get("type") == "agent_settled")
+                assert not Model.requests
+                assert any(item.get("message") == "No changes to review." for item in auto.seen[mark:])
+                tracked.write_text("after review\n")
+                mark = len(auto.seen)
+                assert auto.request("prompt", message="/review") == {"disposition": "handled"}
+                auto.until(lambda frame: frame.get("type") == "agent_settled")
+                notices = [item["message"] for item in auto.seen[mark:] if item.get("method") == "notify"]
+                assert notices == [">> Code review started: current changes <<",
+                                   "<< Code review finished >>"], notices
+                assert any(item.get("assistantMessageEvent", {}).get("content") == "STREAM_OK"
+                           for item in auto.seen[mark:])
+                assert len(Model.requests) == 1 and not Model.requests[0].get("tools")
+                review_input = json.dumps(Model.requests[0]["messages"][-1])
+                assert "after review" in review_input and protected.name not in review_input
+                assert (project / ".git" / "index").read_bytes() == index
+                assert tracked.read_text() == "after review\n"
+                assert not auto.request("get_state")["isStreaming"]
+                tracked.write_text("slow fixture\n")
+                mark = len(auto.seen)
+                auto.send({"type": "prompt", "id": "cancel-review", "message": "/review"})
+                auto.until(lambda frame: frame.get("message") == ">> Code review started: current changes <<")
+                end = monotonic() + 12
+                while len(Model.requests) < 2 and monotonic() < end:
+                    sleep(0.02)
+                assert len(Model.requests) == 2
+                auto.request("abort")
+                settled = next((item for item in auto.seen[mark:] if item.get("type") == "agent_settled"), None)
+                if settled is None:
+                    settled = auto.until(lambda frame: frame.get("type") == "agent_settled")
+                assert settled.get("aborted") is True
+                assert any(item.get("message") == "Code review canceled." for item in auto.seen[mark:])
+                assert not any(item.get("type") == "message_update" for item in auto.seen[mark:])
+                assert not auto.request("get_state")["isStreaming"]
+                Model.release.set()
+                Model.requests.clear()
+                auto.seen.clear()
                 auto.request("prompt", message="boundary fixture")
                 auto.until(lambda frame: frame.get("type") == "agent_settled")
                 assert (project / "sandbox-output").read_text() == "allowed\n"

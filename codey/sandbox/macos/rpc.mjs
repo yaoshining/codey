@@ -6,6 +6,7 @@ import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/
 import { codexSpeedTiers, codexSpeedVersion, createCodexSpeed } from "../../extensions/codex-speed.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
+import { appendReviewDelta, reviewReportEvents, streamCurrentReview } from "./review.mjs";
 import { SandboxRpcResumeError, sandboxRpcSessions } from "./rpc-sessions.mjs";
 
 const maxRequest = 256 * 1024;
@@ -23,8 +24,9 @@ const commands = new Set([
 
 export const nativeAutoVersion = 1;
 
-export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephemeral, model, createSession, wireWrite, nativeAuto }) {
+export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephemeral, model, createSession, wireWrite, sandbox, nativeAuto }) {
 	const open = sandboxRpcSessions(home, workspace, ephemeral, nativeAuto);
+	const supportsReview = nativeAuto?.toolsEnabled === true;
 	let session, speed, unsubscribe, release, turn, mutation, closing = false;
 
 	async function replace(path, selected) {
@@ -60,7 +62,10 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		});
 	}
 	function stopTurn() {
-		if (turn) turn.cancelled = true;
+		if (turn) {
+			turn.cancelled = true;
+			turn.reviewController?.abort();
+		}
 		return session?.abort();
 	}
 	function disconnect() {
@@ -87,6 +92,46 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		output({ id, type: "response", command, success: false, error });
 	}
 
+	function startReview(id) {
+		const reviewController = new AbortController();
+		const active = { cancelled: false, reviewController };
+		turn = active;
+		const notify = (message, notifyType = "info") =>
+			output({ type: "extension_ui_request", method: "notify", message, notifyType });
+		notify(">> Code review started: current changes <<");
+		let report = "";
+		let failure;
+		active.done = streamCurrentReview({
+			sandbox, runtime, model: selectedModel(), signal: reviewController.signal,
+			onDelta(value) {
+				const previousLength = report.length;
+				report = appendReviewDelta(report, value);
+				return report.length > previousLength;
+			},
+		}).then(({ result, notice }) => {
+			if (active.cancelled) return;
+			if (result) {
+				for (const event of reviewReportEvents(result, report)) output(event);
+			}
+			if (notice) notify(notice);
+		}, (error) => {
+			if (active.cancelled) return;
+			const message = error?.message;
+			const reason = message === "The model request failed." || message?.startsWith("No models available.") ||
+				message === "Review requires a workspace rooted at a local Git checkout with its own .git directory. Linked worktrees are unavailable."
+				? message : "Could not collect or review current changes within the sandbox limits.";
+			notify(reason, "error");
+			failure = reason;
+		}).finally(() => {
+			if (active.cancelled) notify("Code review canceled.");
+			notify("<< Code review finished >>");
+			turn = undefined;
+			if (failure) fail(id, "prompt", failure);
+			else respond(id, "prompt", { disposition: "handled" });
+			output({ type: "agent_settled", aborted: active.cancelled });
+		});
+	}
+
 	function selectedModel() {
 		const current = session.model;
 		return current && runtime.hasConfiguredAuth(current.provider) ? current : undefined;
@@ -110,8 +155,11 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					...(nativeAuto ? { codeyNativeAuto: { version: nativeAutoVersion, backend: "seatbelt",
 						policy: "workspace-write", workspace, toolsEnabled: nativeAuto.toolsEnabled },
 						codeyServiceTierVersion: codexSpeedVersion } : {}),
+					...(supportsReview ? { codeyCurrentReviewVersion: 1 } : {}),
 				};
-			case "get_commands": return { commands: [] };
+			case "get_commands": return { commands: supportsReview
+				? [{ name: "review", description: "Review current changes in the sandbox", source: "builtin" }]
+				: [] };
 			case "get_available_models": return { models: runtime.getAvailableSnapshot().map((model) => wireModel(model, nativeAuto && runtime.isUsingOAuth(model.provider))) };
 			case "get_available_thinking_levels": return { levels: session.getAvailableThinkingLevels() };
 			case "get_messages": return { messages: session.messages };
@@ -135,10 +183,11 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		switch (type) {
 			case "prompt": {
 				const message = stringField(request.message, "message", maxRequest);
-				if (/^\s*[/!@]/.test(message)) throw new Error("Slash commands, manual shell commands and attachments are unavailable in sandbox RPC.");
 				if (request.streamingBehavior !== undefined && !["steer", "followUp"].includes(request.streamingBehavior)) {
 					throw new Error("Invalid streaming behavior.");
 				}
+				if (supportsReview && message.trim() === "/review") return startReview(id);
+				if (/^\s*[/!@]/.test(message)) throw new Error("Slash commands, manual shell commands and attachments are unavailable in sandbox RPC.");
 				if (!selectedModel()) throw new Error("No model available. Configure login in ordinary Codey and restart the sandbox.");
 				const active = { cancelled: false };
 				turn = active;
