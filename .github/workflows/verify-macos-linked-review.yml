@@ -10,11 +10,11 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 15
     env:
-      REVISION: 552234ab14d3c31de37aaf0d94b801d850da272a
+      REVISION: 366073f6801612081065163fbc23837a965d9839
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 552234ab14d3c31de37aaf0d94b801d850da272a
+          ref: 366073f6801612081065163fbc23837a965d9839
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -37,7 +37,7 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 18
     env:
-      CODEY_SHA: 552234ab14d3c31de37aaf0d94b801d850da272a
+      CODEY_SHA: 366073f6801612081065163fbc23837a965d9839
       Y3_SHA: 7bedefc72336f7d359a9607ee598eaceaa1b13ca
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
