@@ -1,7 +1,7 @@
 // Collect bounded Git patches inside the review-only Seatbelt worker.
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { TextDecoder } from "node:util";
 
 const limit = 64 * 1024;
@@ -9,6 +9,7 @@ const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const protectedPart = /^(?:\.git(?:-credentials)?|\.env(?:\..*|rc)?|\.ssh|\.aws|\.gnupg|\.codey|\.pi|\.kube|\.docker|\.netrc|\.npmrc|.*\.(?:pem|key|p12)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|auth\.json|credentials(?:\.json)?)$/i;
 const privateKey = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 const oid = /^[0-9a-f]{40}$/;
+export const unsupportedReviewCheckout = "Review requires a local Git checkout or a registered linked worktree.";
 
 function boundedFile(root, path, max, { optional = false, hardLinks = false } = {}) {
 	const parts = path.split("/");
@@ -71,17 +72,46 @@ function validatePaths(changes) {
 	}
 }
 
-export function collectSandboxReview(workspace, git, tempRoot) {
-	const metadata = join(workspace, ".git");
-	if (!lstatSync(metadata, { throwIfNoEntry: false })?.isDirectory()) {
-		throw new Error("Review requires a workspace rooted at a local Git checkout with its own .git directory. Linked worktrees are unavailable.");
+// Resolve only standard linked-worktree registration. The caller binds this
+// pair to Seatbelt, and the worker verifies the same pair before reading data.
+export function reviewGitDirectories(workspace, expected) {
+	const pointer = join(workspace, ".git");
+	const stat = lstatSync(pointer, { throwIfNoEntry: false });
+	const unsupported = () => new Error(unsupportedReviewCheckout);
+	if (stat?.isDirectory()) {
+		if (expected && (expected.indexDir !== pointer || expected.commonDir !== pointer)) throw unsupported();
+		return { indexDir: pointer, commonDir: pointer };
 	}
-	if (!lstatSync(join(metadata, "objects"), { throwIfNoEntry: false })?.isDirectory()) {
+	if (!stat?.isFile()) throw unsupported();
+
+	const target = /^gitdir: ([^\p{Cc}\p{Cf}]+)\r?\n?$/u.exec(
+		decode.decode(boundedFile(workspace, ".git", 4096)),
+	)?.[1];
+	if (!target) throw unsupported();
+	const indexDir = resolve(workspace, target);
+	const registrations = dirname(indexDir);
+	const commonDir = dirname(registrations);
+	if (basename(registrations) !== "worktrees" || basename(commonDir) !== ".git" ||
+		commonDir === workspace || commonDir.startsWith(`${workspace}/`) ||
+		(expected && (expected.indexDir !== indexDir || expected.commonDir !== commonDir))) throw unsupported();
+	if (!lstatSync(indexDir, { throwIfNoEntry: false })?.isDirectory() || realpathSync(indexDir) !== indexDir) {
+		throw unsupported();
+	}
+	const common = decode.decode(boundedFile(indexDir, "commondir", 4096)).replace(/\r?\n$/, "");
+	const backlink = decode.decode(boundedFile(indexDir, "gitdir", 4096)).replace(/\r?\n$/, "");
+	if (common !== "../.." || !backlink || /[\p{Cc}\p{Cf}]/u.test(backlink) ||
+		resolve(indexDir, backlink) !== pointer) throw unsupported();
+	return { indexDir, commonDir };
+}
+
+export function collectSandboxReview(workspace, git, tempRoot, expected) {
+	const { indexDir, commonDir } = reviewGitDirectories(workspace, expected);
+	if (!lstatSync(join(commonDir, "objects"), { throwIfNoEntry: false })?.isDirectory()) {
 		throw new Error("Review requires a local Git object database.");
 	}
-	const objectInfo = lstatSync(join(metadata, "objects", "info"), { throwIfNoEntry: false });
+	const objectInfo = lstatSync(join(commonDir, "objects", "info"), { throwIfNoEntry: false });
 	if ((objectInfo && !objectInfo.isDirectory()) || ["alternates", "http-alternates"].some((file) =>
-		lstatSync(join(metadata, "objects", "info", file), { throwIfNoEntry: false }))) {
+		lstatSync(join(commonDir, "objects", "info", file), { throwIfNoEntry: false }))) {
 		throw new Error("Review does not read alternate Git object databases.");
 	}
 	const temp = mkdtempSync(join(tempRoot, "review-"));
@@ -89,15 +119,15 @@ export function collectSandboxReview(workspace, git, tempRoot) {
 	try {
 		mkdirSync(join(shadow, "refs", "heads"), { recursive: true });
 		mkdirSync(join(shadow, "objects"));
-		const head = decode.decode(boundedFile(metadata, "HEAD", 4096)).trimEnd();
+		const head = decode.decode(boundedFile(indexDir, "HEAD", 4096)).trimEnd();
 		const branch = /^ref: (refs\/heads\/[A-Za-z0-9._/-]+)$/.exec(head)?.[1];
 		if (!oid.test(head) && (!branch || branch.split("/").some((part) => !part || part.startsWith(".")))) {
 			throw new Error("Review requires a standard local SHA-1 Git checkout.");
 		}
 		writeFileSync(join(shadow, "HEAD"), `${head}\n`);
 		if (branch) {
-			const loose = boundedFile(metadata, branch, 4096, { optional: true, hardLinks: true });
-			const packed = loose ? undefined : boundedFile(metadata, "packed-refs", 1024 * 1024, { optional: true, hardLinks: true });
+			const loose = boundedFile(commonDir, branch, 4096, { optional: true, hardLinks: true });
+			const packed = loose ? undefined : boundedFile(commonDir, "packed-refs", 1024 * 1024, { optional: true, hardLinks: true });
 			const commit = loose ? decode.decode(loose).trimEnd() : packed && decode.decode(packed).split("\n")
 				.find((line) => line.endsWith(` ${branch}`))?.split(" ")[0];
 			if (commit !== undefined) {
@@ -107,7 +137,7 @@ export function collectSandboxReview(workspace, git, tempRoot) {
 				writeFileSync(ref, `${commit}\n`);
 			}
 		}
-		const exclude = boundedFile(metadata, "info/exclude", limit, { optional: true });
+		const exclude = boundedFile(commonDir, "info/exclude", limit, { optional: true });
 		if (exclude) {
 			mkdirSync(join(shadow, "info"));
 			writeFileSync(join(shadow, "info/exclude"), exclude);
@@ -115,7 +145,7 @@ export function collectSandboxReview(workspace, git, tempRoot) {
 		const env = {
 			HOME: process.env.HOME, TMPDIR: temp, PATH: "/usr/bin:/bin", LANG: "C",
 			GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0",
-			GIT_INDEX_FILE: join(metadata, "index"), GIT_OBJECT_DIRECTORY: join(metadata, "objects"), GIT_ATTR_NOSYSTEM: "1",
+			GIT_INDEX_FILE: join(indexDir === commonDir ? indexDir : shadow, "index"), GIT_OBJECT_DIRECTORY: join(commonDir, "objects"), GIT_ATTR_NOSYSTEM: "1",
 			GIT_NO_REPLACE_OBJECTS: "1",
 		};
 		const deadline = Date.now() + 15_000;
@@ -133,9 +163,16 @@ export function collectSandboxReview(workspace, git, tempRoot) {
 			return result.stdout;
 		}
 		// Check the index itself before Git parses it. Git never reads the user's local config.
-		const index = lstatSync(join(metadata, "index"), { throwIfNoEntry: false });
-		if (index && (!index.isFile() || index.nlink !== 1 || index.size > 32 * 1024 * 1024)) {
-			throw new Error("Review requires a regular Git index no larger than 32 MiB.");
+		const indexLimit = 32 * 1024 * 1024;
+		if (indexDir === commonDir) {
+			const index = lstatSync(join(indexDir, "index"), { throwIfNoEntry: false });
+			if (index && (!index.isFile() || index.nlink !== 1 || index.size > indexLimit)) {
+				throw new Error("Review requires a regular Git index no larger than 32 MiB.");
+			}
+		} else {
+			// Bind Git to the checked index bytes even if another process replaces the registration's index.
+			const index = boundedFile(indexDir, "index", indexLimit);
+			writeFileSync(env.GIT_INDEX_FILE, index);
 		}
 		const raw = ["--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", "--"];
 		const staged = rawChanges(decode.decode(run(["diff", "--cached", "--ignore-submodules=dirty", ...raw])), "Staged changes");

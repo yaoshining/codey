@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { reviewGitDirectories } from "./review-git.mjs";
 
 export const install = realpathSync(fileURLToPath(new URL("../../..", import.meta.url)));
 const backend = "/usr/bin/sandbox-exec";
@@ -124,23 +125,27 @@ export async function openSeatbelt(workspace, hostHome, signal, { permissionCeil
 	});
 	let reviewPolicy;
 	async function review(signal) {
+		signal.throwIfAborted();
+		const metadata = reviewGitDirectories(workspace);
 		if (!reviewPolicy) {
 			// Resolve the system tool without Git or project discovery on the host.
 			const git = appleGit();
 			const path = join(hostDir, "review.sbpl");
 			writeFileSync(path, `${readFileSync(workerProfile, "utf8")}\n${readFileSync(reviewRules, "utf8")}`, { mode: 0o600, flag: "wx" });
-			reviewPolicy = {
-				path, git, params: { ...params, REVIEW_GIT: git, REVIEW_GIT_LIB: join(dirname(dirname(git)), "lib"), REVIEW_GIT_DIR: gitFile },
-			};
+			reviewPolicy = { path, git };
 		}
 		const reviewScratch = mkdtempSync("/private/tmp/codey-sandbox-review-");
 		try {
 			const home = join(reviewScratch, "home");
 			mkdirSync(home, { mode: 0o700 });
 			return await runSeatbelt({
-				workspace, node, params: { ...reviewPolicy.params, SCRATCH: reviewScratch },
+				workspace, node, params: {
+					...params, SCRATCH: reviewScratch, REVIEW_GIT: reviewPolicy.git,
+					REVIEW_GIT_LIB: join(dirname(dirname(reviewPolicy.git)), "lib"),
+					REVIEW_GIT_POINTER: gitFile, REVIEW_INDEX_DIR: metadata.indexDir, REVIEW_COMMON_DIR: metadata.commonDir,
+				},
 				env: { ...env, HOME: home, TMPDIR: reviewScratch },
-				policy: reviewPolicy.path, name: "review", args: { git: reviewPolicy.git }, signal,
+				policy: reviewPolicy.path, name: "review", args: { git: reviewPolicy.git, metadata }, signal,
 			});
 		} finally {
 			rmSync(reviewScratch, { recursive: true, force: true });
