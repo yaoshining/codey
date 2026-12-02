@@ -86,11 +86,11 @@ def run(binary):
         git("worktree", "add", "-qb", "task", str(linked))
         (linked / "tracked.txt").write_text("linked-HEAD\n")
         git("commit", "-qam", "linked branch", cwd=linked)
-        target = git("rev-parse", "HEAD", cwd=linked)
+        selected_commit = git("rev-parse", "HEAD", cwd=linked)
         (source / "base-commit.txt").write_text("base-COMMITTED\n")
         git("add", "base-commit.txt")
         git("commit", "-qm", "diverge from task")
-        merge = git("commit-tree", "HEAD^{tree}", "-p", target, "-p", "HEAD", "-m", "merge")
+        merge = git("commit-tree", "HEAD^{tree}", "-p", selected_commit, "-p", "HEAD", "-m", "merge")
         git("pack-refs", "--all")
         (source / "tracked.txt").write_text("base-STAGED\n")
         git("add", "tracked.txt")
@@ -197,7 +197,7 @@ def run(binary):
             assert snapshot() == before
             Model.review_gate.set()
 
-            for sha, marker in ((target, "linked-HEAD"), (initial, "base-HEAD")):
+            for sha, marker in ((selected_commit, "linked-HEAD"), (initial, "base-HEAD")):
                 mark = len(rpc.seen)
                 assert rpc.request("prompt", message=f"/review --commit {sha}") == {"disposition": "handled"}
                 rpc.until(lambda frame: frame.get("type") == "agent_settled")
@@ -209,7 +209,7 @@ def run(binary):
                     assert unrelated not in patch
                 assert snapshot() == before
             count = len(Model.requests)
-            assert "full 40-character" in rpc.request("prompt", message=f"/review --commit {target[:12]}", succeeds=False)
+            assert "full 40-character" in rpc.request("prompt", message=f"/review --commit {selected_commit[:12]}", succeeds=False)
             for sha, reason in ((merge, "merge commit is not supported"), ("f" * 40, "not a local Git commit")):
                 error = rpc.request("prompt", message=f"/review --commit {sha}", succeeds=False)
                 rpc.until(lambda frame: frame.get("type") == "agent_settled")
