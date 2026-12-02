@@ -82,6 +82,7 @@ def run(binary):
                 assert state["codeyNativeAuto"]["toolsEnabled"] is False and "sessionFile" not in state
                 assert "codeyCurrentReviewVersion" not in state
                 assert "codeyBaseReviewVersion" not in state
+                assert "codeyCommitReviewVersion" not in state
                 assert discovery.request("get_commands") == {"commands": []}
                 discovery.request("prompt", message="/review", succeeds=False)
                 assert discovery.request("get_available_models")["models"][0]["id"] == "fixture"

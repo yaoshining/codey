@@ -82,12 +82,15 @@ def run(binary):
         (source / ".gitignore").write_text("ignored.txt\n")
         git("add", ".")
         git("commit", "-qm", "initial")
+        initial = git("rev-parse", "HEAD")
         git("worktree", "add", "-qb", "task", str(linked))
         (linked / "tracked.txt").write_text("linked-HEAD\n")
         git("commit", "-qam", "linked branch", cwd=linked)
+        target = git("rev-parse", "HEAD", cwd=linked)
         (source / "base-commit.txt").write_text("base-COMMITTED\n")
         git("add", "base-commit.txt")
         git("commit", "-qm", "diverge from task")
+        merge = git("commit-tree", "HEAD^{tree}", "-p", target, "-p", "HEAD", "-m", "merge")
         git("pack-refs", "--all")
         (source / "tracked.txt").write_text("base-STAGED\n")
         git("add", "tracked.txt")
@@ -155,7 +158,7 @@ def run(binary):
         clean = snapshot()
         with Rpc(binary, [*args, "--mode", "rpc", "--native-auto"], linked, env) as rpc:
             state = rpc.request("get_state")
-            assert state["codeyCurrentReviewVersion"] == state["codeyBaseReviewVersion"] == 1
+            assert state["codeyCurrentReviewVersion"] == state["codeyBaseReviewVersion"] == state["codeyCommitReviewVersion"] == 1
             for target in ("--all", "HEAD", "main task", "missing"):
                 rpc.request("prompt", message=f"/review {target}", succeeds=False)
             rpc.request("prompt", message="/review task")
@@ -193,7 +196,26 @@ def run(binary):
             assert not rpc.request("get_state")["isStreaming"]
             assert snapshot() == before
             Model.review_gate.set()
-        print("PASS: native Auto reviews current and committed linked changes, rejects invalid branches, and cancels safely.", flush=True)
+
+            for sha, marker in ((target, "linked-HEAD"), (initial, "base-HEAD")):
+                mark = len(rpc.seen)
+                assert rpc.request("prompt", message=f"/review --commit {sha}") == {"disposition": "handled"}
+                rpc.until(lambda frame: frame.get("type") == "agent_settled")
+                assert any(frame.get("message") == f">> Code review started: commit {sha} <<" for frame in rpc.seen[mark:])
+                patch = json.dumps(Model.requests[-1]["messages"])
+                assert "Changes introduced by commit" in patch and marker in patch
+                assert not Model.requests[-1].get("tools")
+                for unrelated in ("base-COMMITTED", "-STAGED", "-UNSTAGED", "-NEW", "secret-canary"):
+                    assert unrelated not in patch
+                assert snapshot() == before
+            count = len(Model.requests)
+            assert "full 40-character" in rpc.request("prompt", message=f"/review --commit {target[:12]}", succeeds=False)
+            for sha, reason in ((merge, "merge commit is not supported"), ("f" * 40, "not a local Git commit")):
+                error = rpc.request("prompt", message=f"/review --commit {sha}", succeeds=False)
+                rpc.until(lambda frame: frame.get("type") == "agent_settled")
+                assert reason in error, error
+            assert len(Model.requests) == count and snapshot() == before
+        print("PASS: native Auto reviews current, base-branch and single-commit changes, rejects invalid targets, and cancels safely.", flush=True)
 
         with Rpc(binary, [*args, "--mode", "rpc", "--native-auto"], source, env) as rpc:
             before = snapshot()
