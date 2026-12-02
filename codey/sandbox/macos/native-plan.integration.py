@@ -2,6 +2,7 @@
 import json
 import os
 import runpy
+import subprocess
 import sys
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +28,9 @@ class Model(BaseHTTPRequestHandler):
     def reply(self, body):
         Model.requests.append(body)
         messages = body["messages"]
-        latest = max(i for i, item in enumerate(messages) if item["role"] == "user")
+        # Pi delivers the hidden Plan handoff as an additional user-role context item.
+        latest = max(i for i, item in enumerate(messages) if item["role"] == "user" and
+                     "Here is the Plan reply for reference only." not in str(item["content"]))
         text = str(messages[latest]["content"])
         tools = {item["function"]["name"] for item in body.get("tools", [])}
         results = [str(item["content"]) for item in messages[latest:] if item["role"] == "tool"]
@@ -160,6 +163,8 @@ def run(binary):
         with Rpc(binary, native, project, env) as client:
             state = client.request("get_state")
             assert state["codeyPlanVersion"] == 1 and state["codeyPlanActive"] is False
+            client.request("prompt", message="/plan cancel")
+            assert client.request("get_state")["codeyPlanActive"] is False
             saved = Path(state["sessionFile"])
             assert "plan-v1" in saved.parts
             client.request("enable_codey_question_ui", version=1)
@@ -203,7 +208,6 @@ def run(binary):
             assert len(Model.requests) == before
         if len(sys.argv) > 2:
             # The old executable must reject a new-format path before any model request.
-            import subprocess
             before = len(Model.requests)
             result = subprocess.run([str(Path(sys.argv[2]).absolute()), *native, "--session", str(saved)],
                                     cwd=project, env=env, input="", text=True, capture_output=True, timeout=30)

@@ -38,7 +38,6 @@ export function nativePlanSession(manager) {
 	}
 	return {
 		get active() { return active; },
-		get lastPlan() { return lastPlan; },
 		get history() { return history; },
 		invalidate() { confirmation = undefined; },
 		enter() {

@@ -236,6 +236,10 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 			respond(id, "prompt", { disposition: "handled", codeyPlanConfirmation: plan.requestExecution() });
 			return;
 		}
+		if (action === "cancel" && !plan.active) {
+			respond(id, "prompt", { disposition: "handled" });
+			return;
+		}
 		if (!plan.active || action === "cancel") {
 			plan.enter();
 			notifyPlan(action === "cancel" ? "Plan discarded. Plan remains read-only." : "Plan · read-only");
