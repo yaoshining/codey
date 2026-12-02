@@ -10,6 +10,7 @@ import { planTextLimit } from "../../extensions/plan.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { nativePlanSession, nativePlanVersion, parseNativePlan, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
+import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { missingReviewAncestor, missingReviewBranch, unsupportedReviewCheckout } from "./review-git.mjs";
 import { appendReviewDelta, assistantTextEvents, parseSandboxReview, reviewReportEvents, reviewScope, streamReview } from "./review.mjs";
 import { SandboxRpcResumeError, sandboxRpcSessions } from "./rpc-sessions.mjs";
@@ -152,17 +153,17 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		output({ id, type: "response", command, success: false, error });
 	}
 
-	function startReview(id, base) {
+	function startReview(id, { base, commit }) {
 		const reviewController = new AbortController();
 		const active = { cancelled: false, reviewController };
 		turn = active;
 		const notify = (message, notifyType = "info") =>
 			output({ type: "extension_ui_request", method: "notify", message, notifyType });
-		notify(`>> Code review started: ${reviewScope(base)} <<`);
+		notify(`>> Code review started: ${reviewScope(base, commit)} <<`);
 		let report = "";
 		let failure;
 		active.done = streamReview({
-			sandbox, runtime, model: selectedModel(), signal: reviewController.signal, base,
+			sandbox, runtime, model: selectedModel(), signal: reviewController.signal, base, commit,
 			onDelta(value) {
 				const previousLength = report.length;
 				report = appendReviewDelta(report, value);
@@ -178,8 +179,8 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 			if (active.cancelled) return;
 			const message = error?.message;
 			const reason = message === "The model request failed." || message?.startsWith("No models available.") ||
-				[unsupportedReviewCheckout, missingReviewBranch, missingReviewAncestor].includes(message)
-				? message : `Could not collect or review ${base ? "committed" : "current"} changes within the sandbox limits.`;
+				[unsupportedReviewCheckout, missingReviewBranch, missingReviewAncestor, missingReviewCommit, mergeReviewCommit].includes(message)
+				? message : `Could not collect or review ${base || commit ? "committed" : "current"} changes within the sandbox limits.`;
 			notify(reason, "error");
 			failure = reason;
 		}).finally(() => {
@@ -274,10 +275,10 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 						codeyServiceTierVersion: codexSpeedVersion } : {}),
 					...(supportsQuestions ? { codeyQuestionVersion: 1 } : {}),
 					...(supportsPlan && plan ? { codeyPlanVersion: nativePlanVersion, codeyPlanActive: plan.active } : {}),
-					...(supportsReview ? { codeyCurrentReviewVersion: 1, codeyBaseReviewVersion: 1 } : {}),
+					...(supportsReview ? { codeyCurrentReviewVersion: 1, codeyBaseReviewVersion: 1, codeyCommitReviewVersion: 1 } : {}),
 				};
 			case "get_commands": return { commands: [
-				...(supportsReview ? [{ name: "review", description: "Review current changes in the sandbox", source: "builtin" }] : []),
+				...(supportsReview ? [{ name: "review", description: "Review current changes, a local base branch, or --commit <full-sha> in the sandbox", source: "builtin" }] : []),
 				...(supportsPlan && plan ? [{ name: "plan", description: "Explore and plan read-only in native Auto", source: "builtin" }] : []),
 			] };
 			case "get_available_models": return { models: runtime.getAvailableSnapshot().map((model) => wireModel(model, nativeAuto && runtime.isUsingOAuth(model.provider))) };
@@ -321,8 +322,8 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					if (!plan) throw new Error("Start a native Auto session with --native-auto-plan to use read-only Plan.");
 					return planPrompt(id, action);
 				}
-				const review = !plan?.active && supportsReview && parseSandboxReview(message);
-				if (review) return startReview(id, review.base);
+				const review = !plan?.active && supportsReview && parseSandboxReview(message, { allowCommit: true });
+				if (review) return startReview(id, review);
 				if (/^\s*[/!@]/.test(message)) throw new Error("Slash commands, manual shell commands and attachments are unavailable in sandbox RPC.");
 				if (plan?.active) {
 					if (!supportsPlan) throw new Error("Reopen this active Plan with the native Auto tools enabled.");

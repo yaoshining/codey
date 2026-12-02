@@ -207,6 +207,7 @@ def run(binary):
             client.send({"type": "extension_ui_response", "id": dialog, "value": '{"optionId":"markdown"}'})
             client.request("prompt", message="!touch unapproved", succeeds=False)
             client.request("prompt", message="/review", succeeds=False)
+            client.request("prompt", message="/review --commit " + "f" * 40, succeeds=False)
             client.request("bash", command="touch unapproved", succeeds=False)
 
             plan(client, "inspect fixture", "PLAN_WITH_INSPECTION")
