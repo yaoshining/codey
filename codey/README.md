@@ -162,6 +162,8 @@ On macOS, `codey --sandbox workspace-write` opens a separate terminal session us
 
 In an interactive Codey session, run `/review` to review the repository's staged, unstaged and untracked changes. Run `/review main` or `/review origin/main` to review only committed changes from the merge base with that local or remote-tracking branch to HEAD. Staged, unstaged and untracked changes are excluded in branch mode. Codey uses the refs already on disk.
 
+Run `/review --interactive` in the ordinary or macOS sandbox terminal to choose a scope. The menu offers up to 20 local branches or recent non-merge commits from HEAD, with manual entry for targets outside the list. Canceling the menu sends no review request.
+
 Run `/review --commit <full-sha>` in the ordinary or macOS sandbox terminal to review one local non-merge commit. Supply the full 40-character SHA. Codey compares the selected commit with its parent, or with the empty tree for a root commit. It reads no staged, unstaged or untracked changes. Native Auto RPC clients can use the same syntax after detecting `get_state.codeyCommitReviewVersion: 1`.
 
 The command sends one request to your selected model. The terminal conversation shows when review starts, the findings by priority with file and line references, and when review finishes. RPC clients receive the same updates as notifications. Press Esc (or your configured interrupt key) to cancel a running terminal review. Review input is limited to 64 KiB of diff and 100 untracked files. Ignored files, submodule contents, non-regular untracked files and binary contents are outside the review. Large changes are rejected with an explanation so you can narrow the review.

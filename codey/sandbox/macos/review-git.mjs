@@ -1,9 +1,10 @@
 // Collect bounded Git patches inside the review-only Seatbelt worker.
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, opendirSync, openSync, readSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { TextDecoder } from "node:util";
 import { emptyReviewTree, missingReviewCommit, reviewCommitParent, validateReviewCommitSha } from "../../review-target.mjs";
+import { recentReviewCommits, reviewCommitChoices, reviewTargetLimit } from "../../review-picker.mjs";
 
 const limit = 64 * 1024;
 const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -121,11 +122,44 @@ export function reviewGitDirectories(workspace, expected) {
 	return { indexDir, commonDir };
 }
 
-export function collectSandboxReview(workspace, git, tempRoot, expected, base, commit) {
-	const committed = base !== undefined || commit !== undefined;
+function localBranchChoices(commonDir) {
+	const branches = new Set();
+	let remaining = 512;
+	function looseBranches(prefix) {
+		const path = join(commonDir, "refs", "heads", prefix);
+		if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return;
+		const directory = opendirSync(path);
+		try {
+			for (let entry; remaining > 0 && branches.size < reviewTargetLimit && (entry = directory.readSync());) {
+				remaining--;
+				const value = prefix + entry.name;
+				if (!isLocalReviewBranch(value)) continue;
+				if (entry.isDirectory()) looseBranches(`${value}/`);
+				else if (entry.isFile()) branches.add(value);
+			}
+		} finally {
+			directory.closeSync();
+		}
+	}
+	looseBranches("");
+	if (branches.size < reviewTargetLimit) {
+		const packed = boundedFile(commonDir, "packed-refs", 1024 * 1024, { optional: true, hardLinks: true });
+		for (const line of packed ? decode.decode(packed).split("\n") : []) {
+			const match = /^[a-f0-9]{40} refs\/heads\/(.+)$/.exec(line);
+			if (match && isLocalReviewBranch(match[1])) branches.add(match[1]);
+			if (branches.size >= reviewTargetLimit) break;
+		}
+	}
+	return [...branches].sort().map((value) => ({ value, label: value }));
+}
+
+export function collectSandboxReview(workspace, git, tempRoot, expected, base, commit, list) {
+	if (list !== undefined && list !== "branch" && list !== "commit") throw new Error("Unknown review target list.");
+	const committed = base !== undefined || commit !== undefined || list === "commit";
 	if (commit !== undefined) validateReviewCommitSha(commit);
 	if (base !== undefined && (commit !== undefined || !isLocalReviewBranch(base))) throw new Error(invalidReviewBranch);
 	const { indexDir, commonDir } = reviewGitDirectories(workspace, expected);
+	if (list === "branch") return localBranchChoices(commonDir);
 	if (!lstatSync(join(commonDir, "objects"), { throwIfNoEntry: false })?.isDirectory()) {
 		throw new Error("Review requires a local Git object database.");
 	}
@@ -191,6 +225,7 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base, c
 			}
 			return result.stdout;
 		}
+		if (list === "commit") return reviewCommitChoices(decode.decode(run(recentReviewCommits)));
 		const raw = ["--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", "--"];
 		function currentChanges() {
 			// Check the index itself before Git parses it. Git never reads the user's local config.
