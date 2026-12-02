@@ -196,7 +196,9 @@ async function launch() {
 		if (!metadataOnly) {
 			workspace = nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
 			if (!lstatSync(workspace).isDirectory()) throw new Error("The workspace must be a directory.");
-			initial = await openSeatbelt(workspace, home, signal, { permissionCeiling });
+			initial = await openSeatbelt(workspace, home, signal, {
+				permissionCeiling, planInspection: nativeAuto && !values["no-tools"],
+			});
 		}
 		hostDir = mkdtempSync("/private/tmp/codey-sandbox-model-");
 		// Even ambient credential checks must not resolve relative paths from the probe caller's cwd.

@@ -101,7 +101,7 @@ def run(binary):
                 auto.request("extension_ui_response", succeeds=False)
                 auto.request("bash", command="echo unavailable", succeeds=False)
                 assert state["codeyCurrentReviewVersion"] == 1
-                assert [item["name"] for item in auto.request("get_commands")["commands"]] == ["review"]
+                assert [item["name"] for item in auto.request("get_commands")["commands"]] == ["review", "plan"]
                 for message in ("/review --bad", "/worktree", "!echo bad", "@secret"):
                     auto.request("prompt", message=message, succeeds=False)
                 auto.request("prompt", message="/review", images=[], succeeds=False)
