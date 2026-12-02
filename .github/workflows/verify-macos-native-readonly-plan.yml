@@ -10,12 +10,12 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 18
     env:
-      REVISION: a3f227760ef37482e9fc5d607c9eb976f241a89b
+      REVISION: a9c4caf61bed5fd8f24d46d4be8573cc1da2df4d
       LEGACY: 66a2f25dccf1e630de54f9633ec5350a942fa2f7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a3f227760ef37482e9fc5d607c9eb976f241a89b
+          ref: a9c4caf61bed5fd8f24d46d4be8573cc1da2df4d
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -47,12 +47,12 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 15
     env:
-      REVISION: a3f227760ef37482e9fc5d607c9eb976f241a89b
+      REVISION: a9c4caf61bed5fd8f24d46d4be8573cc1da2df4d
       Y3_REVISION: 5b71a1028ec23a05d6473c444df53ebe4cf2425f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a3f227760ef37482e9fc5d607c9eb976f241a89b
+          ref: a9c4caf61bed5fd8f24d46d4be8573cc1da2df4d
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
