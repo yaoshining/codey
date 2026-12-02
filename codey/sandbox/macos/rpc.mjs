@@ -6,10 +6,12 @@ import { toJsonEvent } from "../../../packages/coding-agent/src/modes/json-event
 import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/jsonl.ts";
 import { nativeAnswer, nativeQuestionDialog, questionTimeout } from "../../extensions/ask-user.mjs";
 import { codexSpeedTiers, codexSpeedVersion, createCodexSpeed } from "../../extensions/codex-speed.mjs";
+import { planTextLimit } from "../../extensions/plan.mjs";
 import { readFrames } from "./jsonl.mjs";
+import { nativePlanSession, nativePlanVersion, parseNativePlan, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
 import { missingReviewAncestor, missingReviewBranch, unsupportedReviewCheckout } from "./review-git.mjs";
-import { appendReviewDelta, parseSandboxReview, reviewReportEvents, reviewScope, streamReview } from "./review.mjs";
+import { appendReviewDelta, assistantTextEvents, parseSandboxReview, reviewReportEvents, reviewScope, streamReview } from "./review.mjs";
 import { SandboxRpcResumeError, sandboxRpcSessions } from "./rpc-sessions.mjs";
 
 const maxRequest = 256 * 1024;
@@ -19,6 +21,7 @@ const extraFields = new Map([
 	["prompt", ["message", "streamingBehavior"]], ["set_model", ["provider", "modelId"]],
 	["set_thinking_level", ["level"]], ["set_codey_service_tier", ["tier"]], ["set_session_name", ["name"]],
 	["switch_session", ["sessionPath"]], ["get_entries", ["since"]], ["enable_codey_question_ui", ["version"]],
+	["confirm_codey_plan", ["token"]],
 ]);
 const commands = new Set([
 	...extraFields.keys(), "get_state", "get_commands", "get_available_models", "get_available_thinking_levels",
@@ -31,7 +34,8 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 	const open = sandboxRpcSessions(home, workspace, ephemeral, nativeAuto);
 	const supportsReview = nativeAuto?.toolsEnabled === true;
 	const supportsQuestions = nativeAuto?.toolsEnabled === true;
-	let session, speed, unsubscribe, release, turn, mutation, pendingQuestion, closing = false;
+	const supportsPlan = Boolean(sandbox.inspectPlan);
+	let session, plan, speed, unsubscribe, release, turn, mutation, pendingQuestion, closing = false;
 	let questionsEnabled = false;
 	const questionUI = supportsQuestions ? { present: presentQuestion, enabled: () => questionsEnabled } : undefined;
 
@@ -85,7 +89,8 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 			notify: (message, level) => output({ type: "codey_service_tier", message, level }),
 		});
 		try {
-			next = (await createSession(file.manager, selected, nextSpeed, questionUI)).session;
+			const planHandoff = file.planCapable ? () => turn?.planHandoff : undefined;
+			next = (await createSession(file.manager, selected, nextSpeed, questionUI, planHandoff)).session;
 		} catch (error) {
 			file.release();
 			throw error;
@@ -94,6 +99,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		session?.dispose();
 		release?.();
 		session = next;
+		plan = file.planCapable ? nativePlanSession(next.sessionManager) : undefined;
 		speed = nextSpeed;
 		release = file.release;
 		unsubscribe = session.subscribe((event) => {
@@ -110,10 +116,15 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		});
 	}
 	function stopTurn() {
+		plan?.invalidate();
 		if (turn) {
 			turn.cancelled = true;
 			pendingQuestion?.finish();
 			turn.reviewController?.abort();
+			if (turn.planController) {
+				turn.planController.abort();
+				return turn.done;
+			}
 		}
 		return session?.abort();
 	}
@@ -181,6 +192,63 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		});
 	}
 
+	function notifyPlan(message, notifyType = "info") {
+		output({ type: "extension_ui_request", method: "notify", message, notifyType });
+	}
+
+	function startPlan(id, prompt) {
+		if (prompt.length > planTextLimit || !prompt.trim()) throw new Error("Invalid or oversized Plan prompt.");
+		const model = selectedModel();
+		if (!model) throw new Error("Select a configured model before planning.");
+		const { user, entry } = plan.begin(prompt);
+		const planController = new AbortController();
+		const active = { cancelled: false, planController };
+		const signal = AbortSignal.any([planController.signal, AbortSignal.timeout(120_000)]);
+		turn = active;
+		output({ type: "entry_appended", entry });
+		notifyPlan("Exploring the workspace (read-only)…");
+		let failure;
+		active.done = runNativePlan({
+			sandbox, runtime, model, history: plan.history, prompt, signal,
+			ask: questionsEnabled ? presentQuestion : undefined, report: notifyPlan,
+		}).then((result) => {
+			signal.throwIfAborted();
+			if (!result) return;
+			output({ type: "entry_appended", entry: plan.finish(user, result) });
+			for (const event of assistantTextEvents({ ...result.response, stopReason: "stop" }, result.text)) output(event);
+		}).catch(() => {
+			if (!active.cancelled) {
+				failure = signal.aborted ? "The Plan turn timed out." : "The Plan turn could not be completed.";
+				notifyPlan(failure, "error");
+			}
+		}).finally(() => {
+			pendingQuestion?.finish();
+			turn = undefined;
+			if (active.cancelled) notifyPlan("Plan turn canceled. Plan remains read-only.");
+			if (failure) fail(id, "prompt", failure);
+			else respond(id, "prompt", { disposition: "handled" });
+			output({ type: "agent_settled", aborted: active.cancelled });
+		});
+	}
+
+	function planPrompt(id, action) {
+		if (action === "execute") {
+			if (!plan.active) throw new Error("Plan mode is inactive.");
+			respond(id, "prompt", { disposition: "handled", codeyPlanConfirmation: plan.requestExecution() });
+			return;
+		}
+		if (action === "cancel" && !plan.active) {
+			respond(id, "prompt", { disposition: "handled" });
+			return;
+		}
+		if (!plan.active || action === "cancel") {
+			plan.enter();
+			notifyPlan(action === "cancel" ? "Plan discarded. Plan remains read-only." : "Plan · read-only");
+		}
+		if (action && action !== "cancel") startPlan(id, action);
+		else respond(id, "prompt", { disposition: "handled" });
+	}
+
 	function selectedModel() {
 		const current = session.model;
 		return current && runtime.hasConfiguredAuth(current.provider) ? current : undefined;
@@ -205,11 +273,13 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 						policy: "workspace-write", workspace, toolsEnabled: nativeAuto.toolsEnabled },
 						codeyServiceTierVersion: codexSpeedVersion } : {}),
 					...(supportsQuestions ? { codeyQuestionVersion: 1 } : {}),
+					...(supportsPlan && plan ? { codeyPlanVersion: nativePlanVersion, codeyPlanActive: plan.active } : {}),
 					...(supportsReview ? { codeyCurrentReviewVersion: 1, codeyBaseReviewVersion: 1 } : {}),
 				};
-			case "get_commands": return { commands: supportsReview
-				? [{ name: "review", description: "Review current changes in the sandbox", source: "builtin" }]
-				: [] };
+			case "get_commands": return { commands: [
+				...(supportsReview ? [{ name: "review", description: "Review current changes in the sandbox", source: "builtin" }] : []),
+				...(supportsPlan && plan ? [{ name: "plan", description: "Explore and plan read-only in native Auto", source: "builtin" }] : []),
+			] };
 			case "get_available_models": return { models: runtime.getAvailableSnapshot().map((model) => wireModel(model, nativeAuto && runtime.isUsingOAuth(model.provider))) };
 			case "get_available_thinking_levels": return { levels: session.getAvailableThinkingLevels() };
 			case "get_messages": return { messages: session.messages };
@@ -235,16 +305,31 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 				if (!supportsQuestions || request.version !== 1) throw new Error("Codey structured questions version is unavailable.");
 				questionsEnabled = true;
 				return { version: 1 };
+			case "confirm_codey_plan":
+				if (!supportsPlan || !plan) throw new Error("Plan confirmation is unavailable in this RPC mode.");
+				plan.confirm(stringField(request.token, "Plan confirmation token", 64));
+				notifyPlan("Auto execution mode. Send a new message to continue.");
+				return { active: false };
 			case "prompt": {
 				const message = stringField(request.message, "message", maxRequest);
 				if (request.streamingBehavior !== undefined && !["steer", "followUp"].includes(request.streamingBehavior)) {
 					throw new Error("Invalid streaming behavior.");
 				}
-				const review = supportsReview && parseSandboxReview(message);
+				plan?.invalidate();
+				const action = supportsQuestions && parseNativePlan(message);
+				if (typeof action === "string") {
+					if (!plan) throw new Error("Start a native Auto session with --native-auto-plan to use read-only Plan.");
+					return planPrompt(id, action);
+				}
+				const review = !plan?.active && supportsReview && parseSandboxReview(message);
 				if (review) return startReview(id, review.base);
 				if (/^\s*[/!@]/.test(message)) throw new Error("Slash commands, manual shell commands and attachments are unavailable in sandbox RPC.");
+				if (plan?.active) {
+					if (!supportsPlan) throw new Error("Reopen this active Plan with the native Auto tools enabled.");
+					return startPlan(id, message);
+				}
 				if (!selectedModel()) throw new Error("No model available. Configure login in ordinary Codey and restart the sandbox.");
-				const active = { cancelled: false };
+				const active = { cancelled: false, planHandoff: plan?.pendingHandoff() };
 				turn = active;
 				let acknowledged = false;
 				active.done = session.prompt(message, {

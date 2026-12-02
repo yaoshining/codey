@@ -65,7 +65,7 @@ export function validateWorkspaceRoots(workspace, hostHome, node = realpathSync(
 	}
 }
 
-export async function openSeatbelt(workspace, hostHome, signal, { permissionCeiling } = {}) {
+export async function openSeatbelt(workspace, hostHome, signal, { permissionCeiling, planInspection = false } = {}) {
 	const node = realpathSync(process.execPath);
 	validateWorkspaceRoots(workspace, hostHome, node);
 	const brew = ["/opt/homebrew", "/usr/local"].find((path) => node.startsWith(`${path}/Cellar/node`));
@@ -154,7 +154,7 @@ export async function openSeatbelt(workspace, hostHome, signal, { permissionCeil
 	try {
 		mkdirSync(env.HOME, { mode: 0o700 });
 		if (managed) writeFileSync(workerProfile, managedProfile(), { flag: "wx", mode: 0o600 });
-		if (permissionCeiling !== undefined) {
+		if (permissionCeiling !== undefined || planInspection) {
 			const rules = '\n(deny file-write* (subpath (param "WORKSPACE")))\n';
 			writeFileSync(readOnlyProfile, readFileSync(workerProfile, "utf8") + rules, { flag: "wx", mode: 0o600 });
 		}
@@ -171,6 +171,8 @@ export async function openSeatbelt(workspace, hostHome, signal, { permissionCeil
 		return {
 			execute: permissionCeiling === "read-only" ? executeReadOnly : execute,
 			...(permissionCeiling === undefined ? {} : { executeReadOnly }),
+			...(planInspection ? { inspectPlan: (tool, input, remaining, signal) =>
+				executeReadOnly("plan-inspect", { tool, input, remaining }, signal) } : {}),
 			review, close, hostDir,
 		};
 	} catch (error) {
@@ -196,7 +198,7 @@ function runSeatbelt({ workspace, node, params, env, policy = profile, name, arg
 			failure ??= new Error(message);
 			try { process.kill(-child.pid, "SIGKILL"); } catch { /* Process group already exited. */ }
 		};
-		const seconds = name === "ready" || name === "acp-skills" || name === "acp-skill" ? 15 : name === "review" ? 20 : name === "bash" && Number.isFinite(args.timeout)
+		const seconds = ["ready", "acp-skills", "acp-skill", "plan-inspect"].includes(name) ? 15 : name === "review" ? 20 : name === "bash" && Number.isFinite(args.timeout)
 			? Math.min(120, Math.max(1, args.timeout))
 			: 120;
 		const timeout = setTimeout(() => terminate("Seatbelt worker timed out."), seconds * 1000);

@@ -8,7 +8,7 @@ const args = process.argv.slice(2);
 const delimiter = args.indexOf("--");
 const options = delimiter < 0 ? args : args.slice(0, delimiter);
 if (args[0] === "sandbox" || args[0] === "acp" ||
-	options.some((arg) => /^--(?:sandbox|native-auto)(?:=|$)/.test(arg))) {
+	options.some((arg) => /^--(?:sandbox|native-auto(?:-plan)?)(?:=|$)/.test(arg))) {
 	console.error("This Codey mode requires the macOS sandbox. On Windows use Codey directly, or select the native Codey provider in Y3.");
 	process.exitCode = 78;
 } else {

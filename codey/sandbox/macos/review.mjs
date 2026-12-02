@@ -80,6 +80,11 @@ export function reviewReportEvents(result, fallback) {
 	const text = report.endsWith(truncationSentinel)
 		? utf8Prefix(report.slice(0, -1), maxReviewReport - Buffer.byteLength(truncationNotice)) + truncationNotice
 		: report;
+	return assistantTextEvents(result, text);
+}
+
+/** Emit standard Pi assistant events for caller-bounded, display-safe text. */
+export function assistantTextEvents(result, text) {
 	const { api, provider, model, usage, stopReason, timestamp } = result;
 	const message = { role: "assistant", api, provider, model, usage, stopReason, timestamp,
 		content: [{ type: "text", text }] };

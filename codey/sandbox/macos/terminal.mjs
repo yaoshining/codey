@@ -28,7 +28,7 @@ import { worktreeMenu } from "./worktree-menu.mjs";
 
 const help = `Usage: codey --sandbox workspace-write [--workspace <directory>] [--provider <name> --model <id>]
        codey --sandbox workspace-write --mode rpc [--workspace <directory>] [--no-session]
-       codey --sandbox workspace-write --mode rpc --native-auto [--workspace <directory>]
+       codey --sandbox workspace-write --mode rpc --native-auto [--native-auto-plan] [--workspace <directory>]
        codey --sandbox workspace-write [--workspace <directory>] --list-domains
        codey --sandbox workspace-write [--workspace <directory>] --allow-domain <hostname>
        codey --sandbox workspace-write [--workspace <directory>] --remove-domain <hostname>
@@ -93,6 +93,7 @@ async function launch() {
 			sandbox: { type: "string" },
 			"acp-permissions": { type: "boolean" },
 			"native-auto": { type: "boolean" },
+			"native-auto-plan": { type: "boolean" },
 			workspace: { type: "string" },
 			mode: { type: "string" },
 			session: { type: "string" },
@@ -124,6 +125,8 @@ async function launch() {
 	if (values.help) return console.log(help);
 	const rpc = values.mode === "rpc";
 	const nativeAuto = values["native-auto"];
+	const nativeAutoPlan = values["native-auto-plan"];
+	if (nativeAutoPlan && !nativeAuto) throw new Error("--native-auto-plan requires --native-auto.");
 	if (values.mode !== undefined && !rpc) throw new Error("Only --mode rpc is supported with workspace-write.");
 	if (nativeAuto && (!rpc || values.extension !== undefined)) {
 		throw new Error("--native-auto requires sandbox RPC without injected extensions.");
@@ -170,7 +173,7 @@ async function launch() {
 	}
 	if (process.platform !== "darwin") {
 		const error = new Error(`${values.sandbox} requires macOS Seatbelt.`);
-		if (nativeAuto && values.session === undefined) {
+		if (nativeAuto && !nativeAutoPlan && values.session === undefined) {
 			validateWorkspaceRoots(nativeWorkspace, realpathSync(homedir()));
 			return reportUnavailable(error);
 		}
@@ -196,7 +199,9 @@ async function launch() {
 		if (!metadataOnly) {
 			workspace = nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
 			if (!lstatSync(workspace).isDirectory()) throw new Error("The workspace must be a directory.");
-			initial = await openSeatbelt(workspace, home, signal, { permissionCeiling });
+			initial = await openSeatbelt(workspace, home, signal, {
+				permissionCeiling, planInspection: nativeAutoPlan && !values["no-tools"],
+			});
 		}
 		hostDir = mkdtempSync("/private/tmp/codey-sandbox-model-");
 		// Even ambient credential checks must not resolve relative paths from the probe caller's cwd.
@@ -222,7 +227,7 @@ async function launch() {
 		}
 		const { managedProviders } = host;
 		if (metadataOnly) return { runtime, model, defaultThinkingLevel, managedProviders };
-		const newSession = async (cwd, sandbox, sessionManager, currentModel, extras = [], presentQuestion, codexSpeed, canPresentQuestion = () => Boolean(presentQuestion)) => {
+		const newSession = async (cwd, sandbox, sessionManager, currentModel, extras = [], presentQuestion, codexSpeed, canPresentQuestion = () => Boolean(presentQuestion), planHandoff) => {
 			const settingsManager = SettingsManager.inMemory({
 				defaultProvider, defaultModel, defaultThinkingLevel, blockImages: true,
 				...((rpc || acp) ? { compaction: { enabled: false }, retry: { enabled: false } } : {}),
@@ -238,7 +243,7 @@ async function launch() {
 			if (nativeAuto && !values["no-tools"]) customTools.push(taskListTool);
 			const tools = customTools.map(({ name }) => name);
 			if (!values["no-tools"]) tools.push(askUserTool.name);
-			const extensions = await sandboxQuestionExtensions(cwd, !values["no-tools"], presentQuestion, canPresentQuestion, codexSpeed);
+			const extensions = await sandboxQuestionExtensions(cwd, !values["no-tools"], presentQuestion, canPresentQuestion, codexSpeed, planHandoff);
 			return createAgentSession({
 				cwd, agentDir: host.agentDir, modelRuntime: runtime, model: currentModel || undefined,
 				settingsManager, resourceLoader: sandboxResources(extensions), sessionManager,
@@ -262,7 +267,7 @@ async function launch() {
 		try {
 			prepared = await prepare(false, startup.signal);
 		} catch (error) {
-			if (nativeAuto && values.session === undefined && !startup.signal.aborted &&
+			if (nativeAuto && !nativeAutoPlan && values.session === undefined && !startup.signal.aborted &&
 				error instanceof SeatbeltUnavailableError) return reportUnavailable(error);
 			throw error;
 		}
@@ -273,9 +278,9 @@ async function launch() {
 			if (values.extension) console.error("Codey macOS sandbox: T3's injected extension is disabled.");
 			return await runSandboxRpc({
 				workspace, home, runtime, launchPath: values.session, ephemeral: values["no-session"], model, wireWrite, sandbox: initial,
-				nativeAuto: nativeAuto ? { toolsEnabled: !values["no-tools"] } : undefined,
-				createSession: (manager, currentModel, codexSpeed, questionUI) =>
-					newSession(workspace, initial, manager, currentModel, [], questionUI?.present, codexSpeed, questionUI?.enabled),
+				nativeAuto: nativeAuto ? { toolsEnabled: !values["no-tools"], planEnabled: nativeAutoPlan === true } : undefined,
+				createSession: (manager, currentModel, codexSpeed, questionUI, planHandoff) =>
+					newSession(workspace, initial, manager, currentModel, [], questionUI?.present, codexSpeed, questionUI?.enabled, planHandoff),
 			});
 		}
 		input = createInterface({ input: process.stdin, output: process.stdout, prompt: "codey-sandbox> " });

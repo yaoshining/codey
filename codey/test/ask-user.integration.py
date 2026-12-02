@@ -209,7 +209,7 @@ def run(binary):
             with rpc(binary, native, project, env) as client:
                 assert client.request("get_state")["codeyQuestionVersion"] == 1
                 client.request("enable_codey_question_ui", version=2, succeeds=False)
-                client.request("prompt", message="/plan option fixture", succeeds=False)
+                client.request("prompt", message="/plan execute", succeeds=False)
                 client.request("prompt", message="legacy fixture")
                 client.until(lambda frame: frame.get("assistantMessageEvent", {}).get("type") == "text_delta" and
                              "Reply with a choice" in str(frame))
@@ -266,7 +266,7 @@ def run(binary):
                 reopened.send({"type": "extension_ui_response", "id": current, "value": '{"optionId":"markdown"}'})
                 finish(reopened, "OPTION_ANSWER_CONFIRMED", False, "auto-reopen")
                 assert len(Model.requests) == before + 10
-            print("PASS: native Auto question negotiation, answers, cancellation, late replies, and frozen Plan boundary.")
+            print("PASS: native Auto question negotiation, answers, cancellation, late replies, and inactive Plan confirmation rejection.")
         assert not list(project.iterdir())
 
     print("PASS: terminal and Plan questions, confirmed choices and custom answers, cancellation, batch and validation guards, print and RPC text fallback, and native RPC questions in chat and Plan.")

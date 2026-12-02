@@ -1,4 +1,5 @@
 """Verify the native Auto launcher over actual Codey JSONL with synthetic data."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -30,7 +31,7 @@ def run(binary):
             return subprocess.run([binary, *flags], cwd=project, env=env, input=message,
                                   text=True, capture_output=True, timeout=30)
 
-        for args in [["--native-auto"], ["--sandbox=workspace-write", "--native-auto"],
+        for args in [["--native-auto"], ["--native-auto-plan"], [*ordinary, "--native-auto-plan"], ["--sandbox=workspace-write", "--native-auto"],
                      ["acp", "--sandbox=workspace-write", "--native-auto"],
                      [*native, "--extension", str(outside / "untrusted.ts")],
                      [*native, "--workspace", str(root)],
@@ -43,7 +44,7 @@ def run(binary):
             assert result.returncode == 78 and "No prompt or tool was run." in result.stderr, result
             assert json.loads(result.stdout) == {"type": "codey_native_auto_unavailable", "version": 1,
                                                  "reason": "seatbelt_unavailable"}
-            for args in [ordinary, [*native, "--session", str(outside / "old.jsonl")]]:
+            for args in [ordinary, [*native, "--native-auto-plan"], [*native, "--session", str(outside / "old.jsonl")]]:
                 result = invoke(args, prompt)
                 assert result.returncode == 1 and not result.stdout, result
             assert not (home / ".codey").exists() and not list(project.iterdir())
@@ -96,7 +97,16 @@ def run(binary):
                     "workspace": str(project), "toolsEnabled": True,
                 }
                 saved = Path(state["sessionFile"])
-                assert "sandbox-rpc-auto" in saved.parts
+                # Y3 validates equality of the parent directory, not just the store prefix.
+                expected = agent / "sandbox-rpc-auto" / sha256(str(project).encode()).hexdigest()
+                assert saved.parent == expected and saved.is_file()
+                assert "codeyPlanVersion" not in state and "codeyPlanActive" not in state
+                assert "--native-auto-plan" in auto.request("prompt", message="/plan", succeeds=False)
+                auto.request("new_session")
+                fresh = Path(auto.request("get_state")["sessionFile"])
+                assert fresh.parent == expected and fresh != saved and fresh.is_file()
+                auto.request("switch_session", sessionPath=str(saved))
+                assert auto.request("get_state")["sessionFile"] == str(saved)
                 auto.request("switch_session", sessionPath=old, succeeds=False)
                 auto.request("extension_ui_response", succeeds=False)
                 auto.request("bash", command="echo unavailable", succeeds=False)

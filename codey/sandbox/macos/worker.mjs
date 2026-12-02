@@ -1,6 +1,7 @@
 // Runs only after the parent has started /usr/bin/sandbox-exec.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { inspectPlanPath, PlanDataLimit } from "../../extensions/plan-read.mjs";
 import { discoverSkills, loadSkill } from "./acp-skills.mjs";
 import { collectSandboxReview } from "./review-git.mjs";
 import { toolDefinitions } from "./tools.mjs";
@@ -27,6 +28,12 @@ try {
 		console.log(JSON.stringify({ ready: true }));
 	} else if (name === "review") {
 		console.log(JSON.stringify({ patches: collectSandboxReview(process.cwd(), args.git, process.env.TMPDIR, args.metadata, args.base) }));
+	} else if (name === "plan-inspect") {
+		const budget = { remaining: args.remaining };
+		let text, limited = false;
+		try { text = await inspectPlanPath(process.cwd(), args.tool, args.input, budget); }
+		catch (error) { limited = error instanceof PlanDataLimit; }
+		console.log(JSON.stringify({ text, limited, remaining: budget.remaining }));
 	} else if (name === "acp-skills") {
 		console.log(JSON.stringify(discoverSkills(process.cwd(), "project")));
 	} else if (name === "acp-skill") {

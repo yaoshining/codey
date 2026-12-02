@@ -8,8 +8,8 @@ import { inspectPlanPath, PlanDataLimit, planTools } from "./plan-read.mjs";
 
 const stateEntry = "codey-plan-state";
 const dialogueEntry = "codey-plan-dialogue";
-const maxText = 16_384;
-const historyLimit = 6;
+export const planTextLimit = 16_384;
+export const planHistoryLimit = 6;
 const maxInspectionRounds = 6;
 const maxInspectionCalls = 6;
 const emptyUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -19,11 +19,9 @@ const systemPrompt = `Work in Plan mode. Explore the current workspace using the
 const terminal = (ctx) => ctx.mode === "tui" && ctx.hasUI;
 const planUI = (ctx) => terminal(ctx) || nativeQuestionUI(ctx);
 const message = (role, content) => ({ role, content, timestamp: Date.now() });
-const display = (text) => stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+export const displayPlanText = (text) => stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 
-async function planTurn(ctx, history, prompt, signal, tools, report) {
-	const model = ctx.model;
-	const root = await realpath(ctx.cwd);
+export async function planTurn({ model, modelRegistry, history, prompt, signal, tools, report, inspect, ask: present }) {
 	const messages = history.map((entry) => entry.role === "assistant" ? {
 		...entry, content: [{ type: "text", text: entry.content }], api: model.api,
 		provider: model.provider, model: model.id, stopReason: "stop", usage: emptyUsage,
@@ -40,7 +38,7 @@ async function planTurn(ctx, history, prompt, signal, tools, report) {
 	let calls = 0;
 	async function complete(messages, tools, systemPrompt) {
 		signal.throwIfAborted();
-		const request = ctx.modelRegistry.complete(model, { systemPrompt, messages, tools }, {
+		const request = modelRegistry.complete(model, { systemPrompt, messages, tools }, {
 			maxTokens: 4096, cacheRetention: "none", signal,
 		});
 		const response = await raceWithAbortSignal(request, signal);
@@ -49,9 +47,9 @@ async function planTurn(ctx, history, prompt, signal, tools, report) {
 		return response;
 	}
 	function reply(response) {
-		const text = display(response.content.filter((part) => part.type === "text").map((part) => part.text).join("\n")).trim();
+		const text = displayPlanText(response.content.filter((part) => part.type === "text").map((part) => part.text).join("\n")).trim();
 		if (!text) throw new Error("The model returned no plan or question.");
-		return text.slice(0, maxText);
+		return text.slice(0, planTextLimit);
 	}
 	for (let round = 1; round <= maxInspectionRounds; round++) {
 		const response = await complete(messages, tools, systemPrompt);
@@ -59,16 +57,17 @@ async function planTurn(ctx, history, prompt, signal, tools, report) {
 		if (!requested.length) {
 			const text = reply(response);
 			report(summarize());
-			return text;
+			return { text, response };
 		}
 		const ask = canAsk && requested.find((call) => call.name === askUserTool.name);
 		if (ask) {
 			if (requested.length !== 1) return report(questionBatchMessage);
 			const question = isQuestionCall(ask) && parseQuestion(ask.arguments);
 			if (!question || response.stopReason === "length") return report(invalidQuestionMessage);
-			const result = await presentQuestion(question, ctx, signal);
+			const result = await present(question, signal);
 			signal.throwIfAborted();
-			if (result.status !== "answered") return report(result.text ?? cancelledQuestionMessage);
+			if (result.status === "waiting") return { text: result.text, response, waiting: true };
+			if (result.status !== "answered") return report(cancelledQuestionMessage);
 			confirmedAnswers.push({ question, result });
 			messages.push(response, {
 				...message("toolResult", [{ type: "text", text: JSON.stringify(result) }]),
@@ -88,7 +87,7 @@ async function planTurn(ctx, history, prompt, signal, tools, report) {
 			signal.throwIfAborted();
 			let text, isError = false;
 			try {
-				text = await inspectPlanPath(root, name, args, budget);
+				text = await inspect(name, args, budget, signal);
 				observations.push({ path: args.path, result: text });
 			} catch (error) {
 				if (error instanceof PlanDataLimit) {
@@ -115,7 +114,7 @@ async function planTurn(ctx, history, prompt, signal, tools, report) {
 	if (final.content.some((part) => part.type === "toolCall")) {
 		throw new Error("The model requested a tool again during the final response. No plan was completed.");
 	}
-	return reply(final);
+	return { text: reply(final), response: final };
 }
 
 export default function plan(pi) {
@@ -147,14 +146,14 @@ export default function plan(pi) {
 		let question;
 		for (const entry of branch.slice(index + 1)) {
 			const data = entry.type === "custom" && entry.customType === dialogueEntry && entry.data;
-			if (typeof data?.text !== "string" || data.text.length > maxText) continue;
+			if (typeof data?.text !== "string" || data.text.length > planTextLimit) continue;
 			if (data.role === "user") question = data.text;
 			if (data.role === "assistant" && question !== undefined) {
 				history.push(message("user", question), message("assistant", data.text));
 				question = undefined;
 			}
 		}
-		history = history.slice(-historyLimit);
+		history = history.slice(-planHistoryLimit);
 	}
 
 	function publish(role, text) {
@@ -165,7 +164,7 @@ export default function plan(pi) {
 		if (controller || choosing) return ctx.ui.notify("Wait for the current Plan action or interrupt it.", "warning");
 		if (!ctx.model) return ctx.ui.notify("Select a model before planning.", "warning");
 		if (/^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? "")) return ctx.ui.notify("Plan needs the selected model. Offline mode is enabled.", "warning");
-		if (prompt.length > maxText) return ctx.ui.notify("The Plan prompt is too long.", "warning");
+		if (prompt.length > planTextLimit) return ctx.ui.notify("The Plan prompt is too long.", "warning");
 		const current = new AbortController();
 		controller = current;
 		const signal = AbortSignal.any([current.signal, AbortSignal.timeout(120_000)]);
@@ -176,17 +175,25 @@ export default function plan(pi) {
 			return { consume: true };
 		});
 		try {
-			publish("user", display(prompt));
+			publish("user", displayPlanText(prompt));
 			publish("notice", "Exploring the workspace (read-only)…");
 			const tools = savedTools.includes("read") ? [...planTools] : [];
 			if (savedTools.includes(askUserTool.name)) tools.push(askUserTool);
-			const text = await planTurn(ctx, history, prompt, signal, tools, (notice) => publish("notice", notice));
+			const root = await realpath(ctx.cwd);
+			const result = await planTurn({
+				model: ctx.model, modelRegistry: ctx.modelRegistry, history, prompt, signal, tools,
+				report: (notice) => publish("notice", notice),
+				inspect: (name, args, budget) => inspectPlanPath(root, name, args, budget),
+				ask: (question, signal) => presentQuestion(question, ctx, signal),
+			});
 			signal.throwIfAborted();
-			if (text === undefined) return;
+			if (!result) return;
+			const { text, waiting } = result;
+			if (waiting) return publish("notice", text);
 			publish("assistant", text);
-			history = [...history, message("user", prompt), message("assistant", text)].slice(-historyLimit);
+			history = [...history, message("user", prompt), message("assistant", text)].slice(-planHistoryLimit);
 		} catch (error) {
-			publish("notice", current.signal.aborted ? "Plan turn canceled." : `Plan turn stopped. ${display(error.message)}`);
+			publish("notice", current.signal.aborted ? "Plan turn canceled." : `Plan turn stopped. ${displayPlanText(error.message)}`);
 		} finally {
 			removeListener?.();
 			controller = undefined;
@@ -196,7 +203,7 @@ export default function plan(pi) {
 	pi.registerEntryRenderer(dialogueEntry, (entry, _options, theme) => {
 		if (typeof entry.data?.text !== "string") return;
 		const label = entry.data.role === "user" ? "You · Plan" : "Plan";
-		return new Text(`${theme.fg("accent", label)}\n${display(entry.data.text)}`, 1, 1);
+		return new Text(`${theme.fg("accent", label)}\n${displayPlanText(entry.data.text)}`, 1, 1);
 	});
 	pi.on("session_start", (_event, ctx) => restore(ctx));
 	pi.on("session_tree", (_event, ctx) => restore(ctx));

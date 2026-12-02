@@ -14,23 +14,28 @@ export class SandboxRpcResumeError extends Error {}
 const newThread = "Start a new, empty T3 chat with the sandbox enabled.";
 
 export const sandboxRpcSessions = (home, workspace, ephemeral, nativeAuto) => sandboxSessions(
-	home, workspace, ephemeral, false, nativeAuto ? "sandbox-rpc-auto" : "sandbox-rpc",
+	home, workspace, ephemeral, false, nativeAuto ? "sandbox-rpc-auto" : "sandbox-rpc", nativeAuto?.planEnabled === true,
 );
 export const sandboxAcpSessions = (home, workspace, managedPermissions) => sandboxSessions(
 	home, workspace, false, true, managedPermissions ? "sandbox-acp-permissions" : "sandbox-acp",
 );
 
-function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-rpc") {
+function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-rpc", planCapable = false) {
+	const nativeAuto = storeName === "sandbox-rpc-auto";
 	const guidance = acp ? "Start a new Codey ACP chat in this workspace." :
-		storeName === "sandbox-rpc-auto" ? "Restore this chat with its original mode and workspace, or start a new native Auto chat." : newThread;
+		nativeAuto ? "Restore this chat with its original mode and workspace, or start a new native Auto chat." : newThread;
 	if (ephemeral) return (path) => {
 		if (path !== undefined) throw new SandboxRpcResumeError(`Ephemeral sandbox sessions cannot be reopened. ${newThread}`);
-		return { manager: SessionManager.inMemory(workspace), release() {} };
+		return { manager: SessionManager.inMemory(workspace), planCapable, release() {} };
 	};
 	const codey = join(home, ".codey");
 	const agent = join(codey, "agent");
 	const store = join(agent, storeName);
-	const directory = join(store, createHash("sha256").update(workspace).digest("hex"));
+	const workspaceKey = createHash("sha256").update(workspace).digest("hex");
+	// Default Auto keeps the path expected by existing clients. Older binaries
+	// must refuse Plan session files rather than ignore saved read-only state.
+	const planStore = join(store, "plan-v1");
+	const directory = join(planCapable ? planStore : store, workspaceKey);
 	if (contains(workspace, store) || contains(store, workspace)) throw new Error("Choose a workspace outside the sandbox session store.");
 	process.umask(0o077);
 	return (path) => {
@@ -43,15 +48,15 @@ function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-r
 			match = sessionName.exec(basename(path));
 			if (!isAbsolute(path) || dirname(path) !== directory || !match) {
 				throw new SandboxRpcResumeError(
-					storeName === "sandbox-rpc-auto" ? guidance :
+					nativeAuto ? guidance :
 						`Only a Codey sandbox RPC session from this workspace can be reopened. ${newThread} Use ordinary Codey without the sandbox to reopen an older ordinary chat.`,
 				);
 			}
 		}
-		for (const part of [codey, agent, store, directory]) {
+		for (const part of [codey, agent, store, ...(planCapable ? [planStore] : []), directory]) {
 			try { mkdirSync(part, { mode: 0o700 }); } catch (error) { if (error.code !== "EEXIST") throw error; }
 			const stat = lstatSync(part);
-			const forbidden = part === store || part === directory ? 0o077 : 0o022;
+			const forbidden = part === store || part === directory || part === planStore ? 0o077 : 0o022;
 			if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & forbidden)) {
 				throw new Error("Sandbox RPC session storage needs private, user-owned directories.");
 			}
@@ -72,7 +77,7 @@ function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-r
 				// T3 stores get_state.sessionFile before the first turn. Publish Pi's native header
 				// now so the file remains resumable even if that turn never starts.
 				writeFileSync(target, `${JSON.stringify(fresh.getHeader())}\n`, { flag: "wx", mode: 0o600 });
-				return { manager: SessionManager.open(target, directory, workspace), release };
+				return { manager: SessionManager.open(target, directory, workspace), planCapable, release };
 			}
 			let fd;
 			try {
@@ -98,7 +103,7 @@ function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-r
 			} finally {
 				closeSync(fd);
 			}
-			return { manager: SessionManager.open(target, directory, workspace), release };
+			return { manager: SessionManager.open(target, directory, workspace), planCapable, release };
 		} catch (error) {
 			release();
 			throw error;
