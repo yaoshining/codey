@@ -36,6 +36,22 @@ jobs:
           $env:CODEY_SMOKE_CODEY_T3 = Join-Path $env:CODEY_BIN_DIR 'codey-t3.cmd'
           node (Join-Path $env:CODEY_INSTALL_DIR "$env:CODEY_REVISION/codey/smoke.mjs")
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise installed review and Plan in a native Windows terminal
+        shell: pwsh
+        run: |
+          $fixtureDeps = Join-Path $env:RUNNER_TEMP 'codey-terminal-fixture-deps'
+          $entry = Join-Path $env:RUNNER_TEMP 'Codey bin/codey.cmd'
+          $wheel = 'https://files.pythonhosted.org/packages/02/4e/1098484e042c9485f56f16eb2b69b43b874bd526044ee401512234cf9e04/pywinpty-3.0.2-cp312-cp312-win_amd64.whl#sha256=99fdd9b455f0ad6419aba6731a7a0d2f88ced83c3c94a80ff9533d95fa8d8a9e'
+          try {
+            py -3.12 -m pip install --no-deps --no-cache-dir --only-binary=:all: --target $fixtureDeps $wheel
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $env:PYTHONPATH = $fixtureDeps
+            Write-Host "Testing installed Codey $env:CODEY_REVISION with native Windows x64 ConPTY"
+            py -3.12 -B ./codey/test/windows-interactive.integration.py $entry
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            if (Test-Path -LiteralPath $fixtureDeps) { Remove-Item -LiteralPath $fixtureDeps -Recurse -Force }
+          }
       - name: Exercise Codey features with Windows runtime
         env:
           CODEY_DEBUG_WINDOWS_ACL: "1"
