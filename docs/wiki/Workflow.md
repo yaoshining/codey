@@ -12,7 +12,7 @@ macOS Seatbelt 终端同样支持提问。输入选项编号或选择自定义�
 
 新版 Y3 Code 的原生 Codey 提供方也使用同一轮的提问卡片。可以点选、自填一行短答案，或关闭卡片取消。回答会回到提出问题的那一轮。在服务端 Codey 进程仍运行时，同一会话可在另一台配对设备打开并接手。客户端断开不会自动作答，服务端进程结束后也不会恢复待答问题。此入口需要配套的新版 Y3 Code 和 Codey。旧客户端、独立 RPC 和 ACP 沿用各自的行为。
 
-原生 Auto 的普通对话也提供结构化提问接口。客户端从 `get_state` 读取 `codeyQuestionVersion: 1`，再在空闲时发送 `{"type":"enable_codey_question_ui","version":1}`。成功后，同一连接使用 Codey v1 的 `extension_ui_request`（`select`、标题前缀 `codey.ask_user.v1:`）和 `extension_ui_response`。回答需使用请求的 `id`，以 `value` 提交 JSON 字符串 `{"optionId":"…"}` 或 `{"custom":"…"}`，取消则发送 `cancelled: true`。客户端须在重连后重新协商。当前 Y3 Code 的 Auto 尚未接线，仍以文字列出选项。Auto 的 Plan 也复用同一提问协议。
+原生 Auto 的普通对话也提供结构化提问接口。客户端从 `get_state` 读取 `codeyQuestionVersion: 1`，再在空闲时发送 `{"type":"enable_codey_question_ui","version":1}`。成功后，同一连接使用 Codey v1 的 `extension_ui_request`（`select`、标题前缀 `codey.ask_user.v1:`）和 `extension_ui_response`。回答需使用请求的 `id`，以 `value` 提交 JSON 字符串 `{"optionId":"…"}` 或 `{"custom":"…"}`，取消则发送 `cancelled: true`。客户端须在重连后重新协商。Y3 Code 已支持原生 Auto 普通对话的结构化提问，旧客户端继续使用文字回退。Auto 的 Plan 也复用同一提问协议。
 
 ## Plan 模式
 
@@ -26,9 +26,9 @@ Plan 的模型请求仅提供工作区目录浏览与小型文本文件读取。
 
 ### 原生 Auto RPC 的只读 Plan
 
-用 `codey --sandbox=workspace-write --mode rpc --native-auto` 启动并开始一个新会话。客户端可从 `get_state` 读取 `codeyPlanVersion: 1` 和 `codeyPlanActive`。发送 `prompt`，内容为 `/plan` 或 `/plan <任务>`。规划期间只提供 Seatbelt 内的只读目录浏览、小型文本读取和提问。普通消息仍留在 Plan。客户端可按现有 v1 协议接收提问卡片，或在文字回退中回复。发送 `abort` 中断当前轮，或在空闲时用 `/plan cancel` 清除计划并保留只读状态。
+用 `codey --sandbox=workspace-write --mode rpc --native-auto --native-auto-plan` 显式启用并开始一个新会话。客户端可从 `get_state` 读取 `codeyPlanVersion: 1` 和 `codeyPlanActive`。发送 `prompt`，内容为 `/plan` 或 `/plan <任务>`。规划期间只提供 Seatbelt 内的只读目录浏览、小型文本读取和提问。普通消息仍留在 Plan。客户端可按现有 v1 协议接收提问卡片，或在文字回退中回复。发送 `abort` 中断当前轮，或在空闲时用 `/plan cancel` 清除计划并保留只读状态。
 
-看到计划后，向 `prompt` 发送 `/plan execute`。客户端应让用户明确确认，再用 `confirm_codey_plan` 回传响应中 `codeyPlanConfirmation.token` 的值。确认只恢复原有 Auto 权限，执行需要用户另发一条消息。确认令牌仅在当前连接和当前请求中有效。持久会话重开后保留只读状态。支持 Plan 的新会话使用带版本的私有目录，旧 Codey 会拒绝打开。已有旧格式会话仍可用新版 Codey 恢复原有 Auto 行为，使用 Plan 需要新会话。Y3 Code 尚未接入这个确认流程。
+看到计划后，向 `prompt` 发送 `/plan execute`。客户端应让用户明确确认，再用 `confirm_codey_plan` 回传响应中 `codeyPlanConfirmation.token` 的值。确认只恢复原有 Auto 权限，执行需要用户另发一条消息。确认令牌仅在当前连接和当前请求中有效。持久会话重开后保留只读状态。默认 Auto 沿用原有会话目录，兼容现有 Y3 Code 的新建和恢复。显式启用 Plan 的会话使用带版本的私有目录，恢复时也要传入 `--native-auto-plan`。旧 Codey 会拒绝恢复该目录里的会话。Y3 Code 尚未接入 Plan 启动和确认流程。
 
 ## 执行中的任务清单
 

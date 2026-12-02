@@ -317,7 +317,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 				plan?.invalidate();
 				const action = supportsQuestions && parseNativePlan(message);
 				if (typeof action === "string") {
-					if (!plan) throw new Error("Start a new native Auto session to use read-only Plan.");
+					if (!plan) throw new Error("Start a native Auto session with --native-auto-plan to use read-only Plan.");
 					return planPrompt(id, action);
 				}
 				const review = !plan?.active && supportsReview && parseSandboxReview(message);

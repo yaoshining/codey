@@ -1,4 +1,5 @@
 """Exercise native Auto Plan over Codey's installed macOS JSONL entry point."""
+from hashlib import sha256
 import json
 import os
 import runpy
@@ -139,7 +140,10 @@ def run(binary):
         }}}))
         env = {"HOME": str(home), "PATH": os.environ["PATH"], "PI_SKIP_VERSION_CHECK": "1"}
         sandbox = ["--sandbox=workspace-write", "--mode", "rpc", "--provider", "fixture", "--model", "fixture"]
-        native = [*sandbox, "--native-auto"]
+        auto = [*sandbox, "--native-auto"]
+        native = [*auto, "--native-auto-plan"]
+        workspace_key = sha256(str(project).encode()).hexdigest()
+        auto_store = agent / "sandbox-rpc-auto"
         Thread(target=server.serve_forever, daemon=True).start()
 
         with Rpc(binary, [*sandbox, "--no-session"], project, env) as regular:
@@ -166,7 +170,7 @@ def run(binary):
             client.request("prompt", message="/plan cancel")
             assert client.request("get_state")["codeyPlanActive"] is False
             saved = Path(state["sessionFile"])
-            assert "plan-v1" in saved.parts
+            assert saved.parent == auto_store / "plan-v1" / workspace_key
             client.request("enable_codey_question_ui", version=1)
             for prompt, value, expected in (
                 ("/plan clarify option", '{"optionId":"markdown"}', "PLAN_WITH_CHOICE"),
@@ -206,10 +210,15 @@ def run(binary):
             no_tools.request("prompt", message="approval not granted", succeeds=False)
             no_tools.request("confirm_codey_plan", token=prior, succeeds=False)
             assert len(Model.requests) == before
+        before = len(Model.requests)
+        result = subprocess.run([binary, *auto, "--session", str(saved)], cwd=project, env=env,
+                                input="", text=True, capture_output=True, timeout=30)
+        assert result.returncode == 1 and not result.stdout
+        assert "original mode and workspace" in result.stderr and len(Model.requests) == before
         if len(sys.argv) > 2:
             # The old executable must reject a new-format path before any model request.
             before = len(Model.requests)
-            result = subprocess.run([str(Path(sys.argv[2]).absolute()), *native, "--session", str(saved)],
+            result = subprocess.run([str(Path(sys.argv[2]).absolute()), *auto, "--session", str(saved)],
                                     cwd=project, env=env, input="", text=True, capture_output=True, timeout=30)
             assert result.returncode == 1 and not result.stdout
             assert "original mode and workspace" in result.stderr and len(Model.requests) == before
@@ -234,16 +243,20 @@ def run(binary):
             assert (project / "approved.txt").read_text() == "approved"
             assert not (outside / "blocked.txt").exists()
 
-        # Sessions saved before Plan support remain readable in native Auto.
-        with Rpc(binary, native, project, env) as fresh:
-            old = Path(fresh.request("get_state")["sessionFile"])
-        original_directory = old.parents[2] / old.parent.name
-        original_directory.mkdir(mode=0o700)
-        old = old.rename(original_directory / old.name)
-        with Rpc(binary, [*native, "--session", str(old)], project, env) as legacy:
+        # A path written by the previous binary is accepted by default Auto only.
+        old_binary = str(Path(sys.argv[2]).absolute()) if len(sys.argv) > 2 else binary
+        with Rpc(old_binary, auto, project, env) as legacy:
+            old = Path(legacy.request("get_state")["sessionFile"])
+            assert old.parent == auto_store / workspace_key
+        with Rpc(binary, [*auto, "--session", str(old)], project, env) as legacy:
             assert legacy.request("get_state")["sessionFile"] == str(old)
             assert "codeyPlanVersion" not in legacy.request("get_state")
-            assert "Start a new native Auto session" in legacy.request("prompt", message="/plan", succeeds=False)
+            legacy.request("switch_session", sessionPath=str(saved), succeeds=False)
+        with Rpc(binary, [*native, "--session", str(saved)], project, env) as reopened:
+            reopened.request("switch_session", sessionPath=str(old), succeeds=False)
+            reopened.request("new_session")
+            fresh = Path(reopened.request("get_state")["sessionFile"])
+            assert fresh.parent == saved.parent and fresh != saved
         assert not Model.errors, Model.errors
         server.shutdown()
     print("PASS: native Auto Plan reads, clarification, cancellation, restore, explicit execution, and legacy isolation.")

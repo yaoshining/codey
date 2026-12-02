@@ -14,34 +14,31 @@ export class SandboxRpcResumeError extends Error {}
 const newThread = "Start a new, empty T3 chat with the sandbox enabled.";
 
 export const sandboxRpcSessions = (home, workspace, ephemeral, nativeAuto) => sandboxSessions(
-	home, workspace, ephemeral, false, nativeAuto ? "sandbox-rpc-auto" : "sandbox-rpc",
+	home, workspace, ephemeral, false, nativeAuto ? "sandbox-rpc-auto" : "sandbox-rpc", nativeAuto?.planEnabled === true,
 );
 export const sandboxAcpSessions = (home, workspace, managedPermissions) => sandboxSessions(
 	home, workspace, false, true, managedPermissions ? "sandbox-acp-permissions" : "sandbox-acp",
 );
 
-function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-rpc") {
+function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-rpc", planCapable = false) {
 	const nativeAuto = storeName === "sandbox-rpc-auto";
 	const guidance = acp ? "Start a new Codey ACP chat in this workspace." :
 		nativeAuto ? "Restore this chat with its original mode and workspace, or start a new native Auto chat." : newThread;
 	if (ephemeral) return (path) => {
 		if (path !== undefined) throw new SandboxRpcResumeError(`Ephemeral sandbox sessions cannot be reopened. ${newThread}`);
-		return { manager: SessionManager.inMemory(workspace), planCapable: nativeAuto, release() {} };
+		return { manager: SessionManager.inMemory(workspace), planCapable, release() {} };
 	};
 	const codey = join(home, ".codey");
 	const agent = join(codey, "agent");
 	const store = join(agent, storeName);
 	const workspaceKey = createHash("sha256").update(workspace).digest("hex");
-	const legacyDirectory = join(store, workspaceKey);
-	// Older Codey binaries accept only the original directory shape. They must
-	// fail closed when asked to reopen a session that can contain active Plan state.
+	// Default Auto keeps the path expected by existing clients. Older binaries
+	// must refuse Plan session files rather than ignore saved read-only state.
 	const planStore = join(store, "plan-v1");
-	const planDirectory = join(planStore, workspaceKey);
+	const directory = join(planCapable ? planStore : store, workspaceKey);
 	if (contains(workspace, store) || contains(store, workspace)) throw new Error("Choose a workspace outside the sandbox session store.");
 	process.umask(0o077);
 	return (path) => {
-		const planCapable = nativeAuto && (path === undefined || dirname(path) === planDirectory);
-		const directory = planCapable ? planDirectory : legacyDirectory;
 		let match;
 		if (path !== undefined) {
 			if (acp) {
