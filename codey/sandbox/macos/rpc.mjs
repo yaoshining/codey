@@ -1,8 +1,10 @@
 // Serve an explicit subset of Pi JSONL on the isolated SDK session.
+import { randomUUID } from "node:crypto";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { THINKING_LEVEL_OPTIONS } from "../../../packages/coding-agent/src/core/defaults.ts";
 import { toJsonEvent } from "../../../packages/coding-agent/src/modes/json-event.ts";
 import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/jsonl.ts";
+import { nativeAnswer, nativeQuestionDialog, questionTimeout } from "../../extensions/ask-user.mjs";
 import { codexSpeedTiers, codexSpeedVersion, createCodexSpeed } from "../../extensions/codex-speed.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
@@ -16,7 +18,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const extraFields = new Map([
 	["prompt", ["message", "streamingBehavior"]], ["set_model", ["provider", "modelId"]],
 	["set_thinking_level", ["level"]], ["set_codey_service_tier", ["tier"]], ["set_session_name", ["name"]],
-	["switch_session", ["sessionPath"]], ["get_entries", ["since"]],
+	["switch_session", ["sessionPath"]], ["get_entries", ["since"]], ["enable_codey_question_ui", ["version"]],
 ]);
 const commands = new Set([
 	...extraFields.keys(), "get_state", "get_commands", "get_available_models", "get_available_thinking_levels",
@@ -28,7 +30,52 @@ export const nativeAutoVersion = 1;
 export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephemeral, model, createSession, wireWrite, sandbox, nativeAuto }) {
 	const open = sandboxRpcSessions(home, workspace, ephemeral, nativeAuto);
 	const supportsReview = nativeAuto?.toolsEnabled === true;
-	let session, speed, unsubscribe, release, turn, mutation, closing = false;
+	const supportsQuestions = nativeAuto?.toolsEnabled === true;
+	let session, speed, unsubscribe, release, turn, mutation, pendingQuestion, closing = false;
+	let questionsEnabled = false;
+	const questionUI = supportsQuestions ? { present: presentQuestion, enabled: () => questionsEnabled } : undefined;
+
+	function presentQuestion(question, signal) {
+		if (!questionsEnabled || closing || !turn || turn.cancelled || pendingQuestion || signal?.aborted) {
+			return { status: "cancelled" };
+		}
+		const deadline = AbortSignal.timeout(questionTimeout);
+		const wait = signal ? AbortSignal.any([signal, deadline]) : deadline;
+		return new Promise((resolve) => {
+			const cancel = () => pending.finish();
+			const pending = {
+				id: randomUUID(), owner: turn, question, wait,
+				finish(answer) {
+					if (pendingQuestion !== pending) return;
+					pendingQuestion = undefined;
+					wait.removeEventListener("abort", cancel);
+					resolve(answer ? { status: "answered", questionId: question.id, answer } : { status: "cancelled" });
+				},
+			};
+			pendingQuestion = pending;
+			wait.addEventListener("abort", cancel, { once: true });
+			try {
+				output({ type: "extension_ui_request", id: pending.id, method: "select",
+					...nativeQuestionDialog(question), timeout: questionTimeout });
+			} catch {
+				cancel();
+				disconnect();
+			}
+		});
+	}
+
+	function answerQuestion(request) {
+		const pending = pendingQuestion;
+		if (!pending || request.id !== pending.id || turn !== pending.owner || turn.cancelled || pending.wait.aborted) return;
+		if (Object.keys(request).some((key) => !["type", "id", "value", "cancelled"].includes(key))) return;
+		if (request.cancelled === true && request.value === undefined) {
+			pending.finish();
+		} else if (request.cancelled === undefined || request.cancelled === false) {
+			let answer;
+			try { answer = nativeAnswer(pending.question, request.value); } catch { /* Invalid tagged answer. */ }
+			pending.finish(answer);
+		}
+	}
 
 	async function replace(path, selected) {
 		if (session?.sessionFile && session.sessionFile === path) return;
@@ -38,7 +85,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 			notify: (message, level) => output({ type: "codey_service_tier", message, level }),
 		});
 		try {
-			next = (await createSession(file.manager, selected, nextSpeed)).session;
+			next = (await createSession(file.manager, selected, nextSpeed, questionUI)).session;
 		} catch (error) {
 			file.release();
 			throw error;
@@ -65,6 +112,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 	function stopTurn() {
 		if (turn) {
 			turn.cancelled = true;
+			pendingQuestion?.finish();
 			turn.reviewController?.abort();
 		}
 		return session?.abort();
@@ -156,6 +204,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					...(nativeAuto ? { codeyNativeAuto: { version: nativeAutoVersion, backend: "seatbelt",
 						policy: "workspace-write", workspace, toolsEnabled: nativeAuto.toolsEnabled },
 						codeyServiceTierVersion: codexSpeedVersion } : {}),
+					...(supportsQuestions ? { codeyQuestionVersion: 1 } : {}),
 					...(supportsReview ? { codeyCurrentReviewVersion: 1, codeyBaseReviewVersion: 1 } : {}),
 				};
 			case "get_commands": return { commands: supportsReview
@@ -182,6 +231,10 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		}
 		if (turn || mutation || !session.isIdle) throw new Error("Wait for the active operation or send abort.");
 		switch (type) {
+			case "enable_codey_question_ui":
+				if (!supportsQuestions || request.version !== 1) throw new Error("Codey structured questions version is unavailable.");
+				questionsEnabled = true;
+				return { version: 1 };
 			case "prompt": {
 				const message = stringField(request.message, "message", maxRequest);
 				if (request.streamingBehavior !== undefined && !["steer", "followUp"].includes(request.streamingBehavior)) {
@@ -203,7 +256,10 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					},
 				}).catch(() => {
 					if (!acknowledged) fail(id, type, "The sandbox model could not start this prompt.");
-				}).finally(() => { turn = undefined; });
+				}).finally(() => {
+					pendingQuestion?.finish();
+					turn = undefined;
+				});
 				return;
 			}
 			case "set_model": {
@@ -258,6 +314,10 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		}
 		const { id, type } = request;
 		try {
+			if (type === "extension_ui_response" && questionsEnabled) {
+				answerQuestion(request);
+				return;
+			}
 			const result = dispatch(request);
 			if (type === "prompt") return;
 			if (result instanceof Promise) void result.then((data) => respond(id, type, data), (error) => {

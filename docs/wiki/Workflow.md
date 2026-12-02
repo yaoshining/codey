@@ -10,7 +10,9 @@ macOS Seatbelt 终端同样支持提问。输入选项编号或选择自定义�
 
 普通 Pi RPC、沙箱 Pi RPC、打印和 JSON 入口以文字列出选项后结束本轮，可在下一条聊天消息中回答。文字回复按正常消息处理。Local ACP 客户端在握手时声明支持 ACP 表单，就可以显示选项及自定义答案，由客户端提交后继续本轮。未声明表单支持的 T3、Y3Code 或其他 ACP 客户端使用相同的文字回退。取消或超时后，迟到的表单答复会被丢弃。Linux Docker 沙箱入口未接入这项交互。
 
-新版 Y3 Code 的原生 Codey 提供方也使用同一轮的提问卡片。可以点选、自填一行短答案，或关闭卡片取消。回答会回到提出问题的那一轮。在服务端 Codey 进程仍运行时，同一会话可在另一台配对设备打开并接手。客户端断开不会自动作答，服务端进程结束后也不会恢复待答问题。此入口需要配套的新版 Y3 Code 和 Codey。旧客户端、原生 Auto、独立 RPC 和 ACP 沿用各自的行为。
+新版 Y3 Code 的原生 Codey 提供方也使用同一轮的提问卡片。可以点选、自填一行短答案，或关闭卡片取消。回答会回到提出问题的那一轮。在服务端 Codey 进程仍运行时，同一会话可在另一台配对设备打开并接手。客户端断开不会自动作答，服务端进程结束后也不会恢复待答问题。此入口需要配套的新版 Y3 Code 和 Codey。旧客户端、独立 RPC 和 ACP 沿用各自的行为。
+
+原生 Auto 的普通对话也提供结构化提问接口。客户端从 `get_state` 读取 `codeyQuestionVersion: 1`，再在空闲时发送 `{"type":"enable_codey_question_ui","version":1}`。成功后，同一连接使用 Codey v1 的 `extension_ui_request`（`select`、标题前缀 `codey.ask_user.v1:`）和 `extension_ui_response`。回答需使用请求的 `id`，以 `value` 提交 JSON 字符串 `{"optionId":"…"}` 或 `{"custom":"…"}`，取消则发送 `cancelled: true`。客户端须在重连后重新协商。当前 Y3 Code 的 Auto 尚未接线，仍以文字列出选项。原生 Auto 不支持 `/plan`。
 
 ## Plan 模式
 
