@@ -12,6 +12,7 @@ import { SettingsManager } from "../../../packages/coding-agent/src/core/setting
 import { takeOverStdout } from "../../../packages/coding-agent/src/core/output-guard.ts";
 import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/jsonl.ts";
 import { styleInfo, styleReviewMarker } from "../../branding.mjs";
+import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.mjs";
 import { askUserTool } from "../../extensions/ask-user.mjs";
 import { taskListTool } from "../../extensions/task-list.mjs";
 import { runSandboxAcp } from "./acp.mjs";
@@ -26,7 +27,7 @@ import { openSeatbelt, SeatbeltUnavailableError, validateWorkspaceRoots } from "
 import { nativeAutoVersion, runSandboxRpc } from "./rpc.mjs";
 import { parseSandboxReview, reviewScope, streamReview } from "./review.mjs";
 import { toolDefinitions } from "./tools.mjs";
-import { worktreeMenu } from "./worktree-menu.mjs";
+import { pickTerminalOption, worktreeMenu } from "./worktree-menu.mjs";
 
 const help = `Usage: codey --sandbox workspace-write [--workspace <directory>] [--provider <name> --model <id>]
        codey --sandbox workspace-write --mode rpc [--workspace <directory>] [--no-session]
@@ -39,7 +40,8 @@ Open an interactive macOS session using the current files. Shell and file tools
 run offline in Seatbelt. A model can request one HTTPS read for your approval.
 Model requests run on the host.
 Plan: /plan [task] to explore read-only, /plan execute to confirm leaving Plan, /plan cancel to discard.
-Other terminal commands: /review [local-branch], /review --commit <full-sha>, /worktree, /help, /quit, !command, !!command.`;
+Review: /review [local-branch], /review --commit <full-sha>, /review --interactive to choose a scope.
+Other terminal commands: /worktree, /help, /quit, !command, !!command.`;
 const loginGuidance = "Exit with /quit, run regular codey and use /login there, then reopen this sandbox.";
 const noModel = `No models available. ${loginGuidance}`;
 
@@ -411,13 +413,23 @@ async function readCommands(state, home, runtime, model, input, createSession, a
 			const text = line.trim();
 			if (text === "/quit") break;
 			active = new AbortController();
+			const interactiveReview = /^\/review[ \t]+/.test(text) && text.slice("/review".length).trim() === interactiveReviewOption;
 			try {
 				const planAction = parseNativePlan(text);
-				const review = !state.plan.active && parseSandboxReview(text, { allowCommit: true });
+				const review = !state.plan.active && !interactiveReview && parseSandboxReview(text, { allowCommit: true });
 				if (text === "/help") console.log(help);
 				else if (planAction !== null || (state.plan.active && text)) {
 					await runTerminalPlan({ action: planAction, text, plan: state.plan, sandbox: state.sandbox,
 						runtime, model, input, signal: active.signal, ask });
+				}
+				else if (interactiveReview) {
+					const signal = active.signal;
+					const target = await chooseReviewScope({
+						select: (title, choices) => pickTerminalOption(input, signal, title, choices),
+						input: (title) => input.question(`${title}, or press Enter to cancel: `, { signal }),
+						targets: state.sandbox.reviewTargets,
+					}, signal);
+					if (target) await reviewChanges(state.sandbox, runtime, model, signal, target.base, target.commit);
 				}
 				else if (review) await reviewChanges(state.sandbox, runtime, model, active.signal, review.base, review.commit);
 				else if (text === "/worktree") {
@@ -447,6 +459,7 @@ async function readCommands(state, home, runtime, model, input, createSession, a
 				if (/^(Authentication failed for |No API key found for )/.test(error.message) && model) {
 					console.error(`Authentication is unavailable for "${display(model.provider)}". ${loginGuidance}`);
 				} else if (active.signal.aborted && text === "/worktree") console.log("Worktree action canceled.");
+				else if (active.signal.aborted && interactiveReview) console.log("Review selection canceled.");
 				else console.error(display(error.message));
 			} finally {
 				active = undefined;

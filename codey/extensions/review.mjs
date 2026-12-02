@@ -6,6 +6,7 @@ import { promisify, stripVTControlCharacters } from "node:util";
 import { getKeybindings, Text } from "@earendil-works/pi-tui";
 import { styleReviewMarker } from "../branding.mjs";
 import { reviewSystemPrompt } from "../review-prompt.mjs";
+import { chooseReviewScope, interactiveReviewOption, isReviewBranchLabel, recentReviewCommits, reviewCommitChoices, reviewTargetLimit } from "../review-picker.mjs";
 import { emptyReviewTree, missingReviewCommit, parseReviewArgs, reviewScope, reviewCommitParent } from "../review-target.mjs";
 
 const exec = promisify(execFile);
@@ -20,7 +21,7 @@ const diffOptions = [
 	"--no-relative",
 ];
 
-export async function collectDiff(cwd, { base, commit }, signal) {
+export async function collectDiff(cwd, { base, commit, localOnly }, signal) {
 	const settings = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"];
 	const env = { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" };
 	const deadline = Date.now() + 15_000;
@@ -63,7 +64,7 @@ export async function collectDiff(cwd, { base, commit }, signal) {
 	}
 
 	if (base) {
-		const refs = [`refs/heads/${base}`, `refs/remotes/${base}`];
+		const refs = [`refs/heads/${base}`, ...(localOnly ? [] : [`refs/remotes/${base}`])];
 		let ref;
 		for (const name of refs) {
 			if ((await git(["show-ref", "--verify", "--hash", name], 128)).trim()) {
@@ -71,7 +72,7 @@ export async function collectDiff(cwd, { base, commit }, signal) {
 				break;
 			}
 		}
-		if (!ref) throw new Error(`No local or remote-tracking branch named "${base}".`);
+		if (!ref) throw new Error(`No ${localOnly ? "local" : "local or remote-tracking"} branch named "${base}".`);
 		const ancestor = (await git(["merge-base", ref, "HEAD"])).trim();
 		// Keep Git out of the worktree and use an empty index even for attribute lookup.
 		const gitDir = (await git(["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
@@ -131,6 +132,21 @@ export async function collectDiff(cwd, { base, commit }, signal) {
 	return { patches, skipped };
 }
 
+async function reviewTargets(cwd, kind, signal) {
+	const args = kind === "branch"
+		? ["for-each-ref", `--count=${reviewTargetLimit}`, "--format=%(refname:lstrip=2)", "refs/heads/"]
+		: recentReviewCommits;
+	const command = exec("git", ["--no-pager", "--no-optional-locks", "--no-replace-objects", "-c", "protocol.allow=never", ...args], {
+		cwd, signal, encoding: "utf8", maxBuffer: limit, timeout: 10_000,
+		env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0" },
+	});
+	command.child.stdin.end();
+	const { stdout } = await command;
+	return kind === "branch"
+		? stdout.split(/\r?\n/).filter(isReviewBranchLabel).map((value) => ({ value, label: value }))
+		: reviewCommitChoices(stdout);
+}
+
 export default function review(pi) {
 	let reviewController;
 	// Custom entries render in the transcript and stay outside the model projection.
@@ -147,22 +163,23 @@ export default function review(pi) {
 		return { action: "handled" };
 	});
 	pi.registerCommand("review", {
-		description: "Review current changes, a base branch, or --commit <full-sha> in the terminal",
+		description: "Review code. --interactive opens the terminal scope menu; --commit selects one commit.",
 		handler: async (args, ctx) => {
 			if (reviewController || !ctx.isIdle() || ctx.hasPendingMessages()) {
 				ctx.ui.notify("Wait for the current operation before starting a review.", "warning");
 				return;
 			}
+			const interactive = ctx.mode === "tui" && args.trim() === interactiveReviewOption;
 			let target;
 			try {
-				target = parseReviewArgs(args, { allowCommit: ctx.mode === "tui" });
+				if (!interactive) target = parseReviewArgs(args, { allowCommit: ctx.mode === "tui" });
 			} catch (error) {
 				ctx.ui.notify(error.message, "warning");
 				return;
 			}
 			const controller = new AbortController();
 			reviewController = controller;
-			const scope = reviewScope(target.base, target.commit);
+			let started = false;
 			function publish(phase, text) {
 				const message = stripVTControlCharacters(text);
 				// T3's Pi RPC adapter displays notify events.
@@ -171,17 +188,27 @@ export default function review(pi) {
 			}
 			let stopListening;
 			try {
-				publish("started", `>> Code review started: ${scope} <<`);
 				if (ctx.mode === "tui") {
 					const keybindings = getKeybindings();
-					const interrupt = keybindings.getKeys("app.interrupt").join("/");
 					stopListening = ctx.ui.onTerminalInput((input) => {
 						if (!keybindings.matches(input, "app.interrupt")) return;
 						controller.abort();
 						return { consume: true };
 					});
+					if (interactive) {
+						const options = { signal: controller.signal };
+						target = await chooseReviewScope({
+							select: (title, choices) => ctx.ui.select(title, choices, options),
+							input: (title) => ctx.ui.input(title, undefined, options),
+							targets: (kind, signal) => reviewTargets(ctx.cwd, kind, signal),
+						}, controller.signal);
+						if (!target) return;
+					}
+					const interrupt = keybindings.getKeys("app.interrupt").join("/");
 					ctx.ui.setStatus(reviewEntry, interrupt ? `Reviewing (${interrupt} to cancel)` : "Reviewing");
 				}
+				started = true;
+				publish("started", `>> Code review started: ${reviewScope(target.base, target.commit)} <<`);
 				const { patches, skipped } = await collectDiff(ctx.cwd, target, controller.signal);
 				const scopeNote = skipped ? `\nSkipped ${skipped} non-regular untracked file(s).` : "";
 				if (!patches.length) {
@@ -214,6 +241,10 @@ export default function review(pi) {
 				const incomplete = response.stopReason === "length" ? "\nThe model reached its output limit." : "";
 				publish("report", `${content || "The model returned no review text."}${incomplete}${scopeNote}`);
 			} catch (error) {
+				if (!started) {
+					if (!controller.signal.aborted) ctx.ui.notify(error.message, "warning");
+					return;
+				}
 				publish(
 					"report",
 					controller.signal.aborted
@@ -226,7 +257,7 @@ export default function review(pi) {
 					stopListening();
 					ctx.ui.setStatus(reviewEntry, undefined);
 				}
-				publish("finished", "<< Code review finished >>");
+				if (started) publish("finished", "<< Code review finished >>");
 			}
 		},
 	});

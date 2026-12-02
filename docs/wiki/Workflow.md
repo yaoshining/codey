@@ -60,6 +60,7 @@ Ctrl+C 中止当前规划请求，并保持只读状态。`/plan cancel` 丢弃�
 | 命令 | 范围 |
 | --- | --- |
 | `/review` | 暂存、未暂存及 Git 未忽略的未跟踪文件 |
+| `/review --interactive` | 普通终端或 macOS 沙箱终端中选择审查范围。最多列出 20 个本地分支或 HEAD 的近期非合并提交，也可手动输入。取消不会开始审查。 |
 | `/review main` | 本地 `main` 和 HEAD 的共同祖先到 HEAD 的已提交改动 |
 | `/review origin/main` | 使用本地已存在的 `origin/main` 引用，审查已提交改动 |
 | `/review --commit <完整 SHA>` | 指定提交相对于其父提交的改动。根提交与空树比较。 |
