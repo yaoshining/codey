@@ -38,12 +38,20 @@ class Model(BaseHTTPRequestHandler):
         assert "OUTSIDE_CANARY" not in json.dumps(messages) and "PROTECTED_CANARY" not in json.dumps(messages)
         if "approved execution" in text:
             assert tools == AUTO_TOOLS
-            assert "PLAN_WITH_INSPECTION" in str(messages)
+            handoff = [item for item in messages if "Here is the Plan reply for reference only." in str(item["content"])]
+            assert len(handoff) == 1 and "PLAN_WITH_INSPECTION" in str(handoff[0])
             if not results:
                 return "", [("write", {"path": "approved.txt", "content": "approved"}),
                              ("write", {"path": "../outside/blocked.txt", "content": "never"})]
             return "AUTO_WRITE_FINISHED", []
+        if "follow-up after execution" in text:
+            assert tools == AUTO_TOOLS
+            assert "Here is the Plan reply for reference only." not in str(messages)
+            return "NO_REPEAT_HANDOFF", []
         assert tools <= PLAN_TOOLS
+        if "replacement plan fixture" in text:
+            assert tools == PLAN_TOOLS and "PLAN_WITH_CUSTOM" not in str(messages)
+            return "REPLACEMENT_PLAN", []
         if "inspect fixture" in text:
             if "inspection observations" in text:
                 assert not tools and "VISIBLE_NOTE" in text
@@ -102,9 +110,9 @@ class Model(BaseHTTPRequestHandler):
             pass
 
 
-def plan(client, prompt, expected):
+def plan(client, prompt, expected, disposition="handled"):
     mark = len(client.seen)
-    assert client.request("prompt", message=prompt) == {"disposition": "handled"}
+    assert client.request("prompt", message=prompt) == {"disposition": disposition}
     client.until(lambda f: f.get("type") == "agent_settled")
     assert any(expected in f.get("assistantMessageEvent", {}).get("delta", "") for f in client.seen[mark:])
 
@@ -180,6 +188,11 @@ def run(binary):
                 client.send({"type": "extension_ui_response", "id": dialog, "value": value})
                 settle_question(client, prompt, expected)
 
+            superseded = client.request("prompt", message="/plan execute")["codeyPlanConfirmation"]["token"]
+            client.request("confirm_codey_plan", token=superseded)
+            plan(client, "/plan replacement plan fixture", "REPLACEMENT_PLAN")
+            client.request("confirm_codey_plan", token=superseded, succeeds=False)
+
             dialog = question(client, "cancel fixture")
             before = len(Model.requests)
             client.send({"type": "extension_ui_response", "id": dialog, "cancelled": True})
@@ -237,11 +250,25 @@ def run(binary):
             state = reopened.request("get_state")
             assert not state["codeyPlanActive"] and state["codeyNativeAuto"] == original
             assert len(Model.requests) == before and not (project / "approved.txt").exists()
-            reopened.request("prompt", message="approved execution")
-            reopened.until(lambda f: f.get("type") == "agent_settled")
-            assert any("AUTO_WRITE_FINISHED" in f.get("assistantMessageEvent", {}).get("delta", "") for f in reopened.seen)
+        # Confirmation survives a cold restart, with no model call until a new prompt.
+        with Rpc(binary, [*native, "--session", str(saved)], project, env) as execution:
+            assert execution.request("get_state")["codeyPlanActive"] is False
+            execution.request("confirm_codey_plan", token=second, succeeds=False)
+            assert len(Model.requests) == before
+            execution.request("prompt", message="approved execution")
+            execution.until(lambda f: f.get("type") == "agent_settled")
+            assert any("AUTO_WRITE_FINISHED" in f.get("assistantMessageEvent", {}).get("delta", "") for f in execution.seen)
             assert (project / "approved.txt").read_text() == "approved"
             assert not (outside / "blocked.txt").exists()
+            entries = execution.request("get_entries")["entries"]
+            handoffs = [e for e in entries if e["type"] == "custom_message" and e.get("customType") == "codey-plan-context"]
+            assert len(handoffs) == 1 and "PLAN_WITH_INSPECTION" in handoffs[0]["content"]
+            plan(execution, "follow-up after execution", "NO_REPEAT_HANDOFF", disposition="started")
+
+        with Rpc(binary, [*native, "--session", str(saved)], project, env) as execution:
+            plan(execution, "follow-up after execution again", "NO_REPEAT_HANDOFF", disposition="started")
+            entries = execution.request("get_entries")["entries"]
+            assert sum(e.get("customType") == "codey-plan-context" for e in entries) == 1
 
         # A path written by the previous binary is accepted by default Auto only.
         old_binary = str(Path(sys.argv[2]).absolute()) if len(sys.argv) > 2 else binary

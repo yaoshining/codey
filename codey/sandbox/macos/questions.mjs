@@ -4,9 +4,11 @@ import { createEventBus } from "../../../packages/coding-agent/src/core/event-bu
 import { createExtensionRuntime, loadExtensionFromFactory } from "../../../packages/coding-agent/src/core/extensions/loader.ts";
 import { cancelledQuestionMessage, customQuestionAnswer, questionLines, registerAskUser } from "../../extensions/ask-user.mjs";
 
+import { registerNativePlanHandoff } from "./plan.mjs";
+
 const finalizedText = new WeakMap();
 
-export async function sandboxQuestionExtensions(cwd, enabled, present, canPresent, codexSpeed) {
+export async function sandboxQuestionExtensions(cwd, enabled, present, canPresent, codexSpeed, planHandoff) {
 	const runtime = createExtensionRuntime();
 	const extensions = enabled ? [await loadExtensionFromFactory((pi) => registerAskUser(pi, {
 		present,
@@ -15,6 +17,9 @@ export async function sandboxQuestionExtensions(cwd, enabled, present, canPresen
 	}), cwd, createEventBus(), runtime, "<codey:sandbox-questions>")] : [];
 	if (codexSpeed) extensions.push(await loadExtensionFromFactory(
 		codexSpeed.activate, cwd, createEventBus(), runtime, "<codey:codex-speed>",
+	));
+	if (planHandoff) extensions.push(await loadExtensionFromFactory(
+		(pi) => registerNativePlanHandoff(pi, planHandoff), cwd, createEventBus(), runtime, "<codey:native-plan-handoff>",
 	));
 	return { extensions, errors: [], runtime };
 }

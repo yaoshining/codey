@@ -89,7 +89,8 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 			notify: (message, level) => output({ type: "codey_service_tier", message, level }),
 		});
 		try {
-			next = (await createSession(file.manager, selected, nextSpeed, questionUI)).session;
+			const planHandoff = file.planCapable ? () => turn?.planHandoff : undefined;
+			next = (await createSession(file.manager, selected, nextSpeed, questionUI, planHandoff)).session;
 		} catch (error) {
 			file.release();
 			throw error;
@@ -328,23 +329,17 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					return startPlan(id, message);
 				}
 				if (!selectedModel()) throw new Error("No model available. Configure login in ordinary Codey and restart the sandbox.");
-				const active = { cancelled: false };
+				const active = { cancelled: false, planHandoff: plan?.pendingHandoff() };
 				turn = active;
 				let acknowledged = false;
-				const run = () => session.prompt(message, {
+				active.done = session.prompt(message, {
 					source: "rpc", expandPromptTemplates: false,
 					preflightResult(disposition) {
 						acknowledged = true;
 						if (active.cancelled || closing) void stopTurn()?.catch(() => {});
 						respond(id, type, { disposition });
 					},
-				});
-				const handoff = plan?.takeHandoff();
-				const running = handoff ? session.sendCustomMessage({
-					customType: "codey-plan-context", display: false,
-					content: `The user confirmed switching to Auto. Here is the Plan reply for reference only. Follow the user's new request.\n\n${handoff}`,
-				}, { deliverAs: "nextTurn" }).then(run) : run();
-				active.done = running.catch(() => {
+				}).catch(() => {
 					if (!acknowledged) fail(id, type, "The sandbox model could not start this prompt.");
 				}).finally(() => {
 					pendingQuestion?.finish();

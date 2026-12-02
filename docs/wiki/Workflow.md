@@ -28,7 +28,7 @@ Plan 的模型请求仅提供工作区目录浏览与小型文本文件读取。
 
 用 `codey --sandbox=workspace-write --mode rpc --native-auto --native-auto-plan` 显式启用并开始一个新会话。客户端可从 `get_state` 读取 `codeyPlanVersion: 1` 和 `codeyPlanActive`。发送 `prompt`，内容为 `/plan` 或 `/plan <任务>`。规划期间只提供 Seatbelt 内的只读目录浏览、小型文本读取和提问。普通消息仍留在 Plan。客户端可按现有 v1 协议接收提问卡片，或在文字回退中回复。发送 `abort` 中断当前轮，或在空闲时用 `/plan cancel` 清除计划并保留只读状态。
 
-看到计划后，向 `prompt` 发送 `/plan execute`。客户端应让用户明确确认，再用 `confirm_codey_plan` 回传响应中 `codeyPlanConfirmation.token` 的值。确认只恢复原有 Auto 权限，执行需要用户另发一条消息。确认令牌仅在当前连接和当前请求中有效。持久会话重开后保留只读状态。默认 Auto 沿用原有会话目录，兼容现有 Y3 Code 的新建和恢复。显式启用 Plan 的会话使用带版本的私有目录，恢复时也要传入 `--native-auto-plan`。旧 Codey 会拒绝恢复该目录里的会话。Y3 Code 尚未接入 Plan 启动和确认流程。
+看到计划后，向 `prompt` 发送 `/plan execute`。客户端应让用户明确确认，再用 `confirm_codey_plan` 回传响应中 `codeyPlanConfirmation.token` 的值。确认只恢复原有 Auto 权限，执行需要用户另发一条消息。确认令牌仅在当前连接和当前请求中有效。持久会话重开后保留只读状态。已经确认、尚待执行的计划也会保留，随首条明确的执行请求交接一次。新建另一份 Plan 会替换此前待交接的计划。默认 Auto 沿用原有会话目录，兼容现有 Y3 Code 的新建和恢复。显式启用 Plan 的会话使用带版本的私有目录，恢复时也要传入 `--native-auto-plan`。旧 Codey 会拒绝恢复该目录里的会话。Y3 Code 尚未接入 Plan 启动和确认流程。
 
 ## 执行中的任务清单
 

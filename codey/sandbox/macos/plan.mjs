@@ -6,6 +6,7 @@ import { PlanDataLimit, planTools } from "../../extensions/plan-read.mjs";
 
 const stateType = "codey-native-auto-plan-state";
 const dialogueType = "codey-native-auto-plan-dialogue";
+const handoffType = "codey-plan-context";
 export const nativePlanVersion = 1;
 
 export function parseNativePlan(message) {
@@ -16,9 +17,11 @@ export function parseNativePlan(message) {
 export function nativePlanSession(manager) {
 	const branch = manager.getBranch();
 	const index = branch.findLastIndex((entry) => entry.type === "custom" && entry.customType === stateType);
-	let active = branch[index]?.data?.active === true;
+	const state = branch[index];
+	let active = state?.data?.active === true;
 	let history = [];
-	let lastPlan, confirmation, handoff;
+	let lastPlan, confirmation;
+	let handoffId = !active && typeof state?.data?.planEntryId === "string" ? state.id : undefined;
 	if (active) {
 		let user;
 		for (const entry of branch.slice(index + 1)) {
@@ -31,7 +34,7 @@ export function nativePlanSession(manager) {
 			} else if (role === "assistant" && user) {
 				history.push(user, { role, content, timestamp });
 				history = history.slice(-planHistoryLimit);
-				lastPlan = waiting ? undefined : content;
+				lastPlan = waiting ? undefined : entry.id;
 				user = undefined;
 			}
 		}
@@ -44,7 +47,7 @@ export function nativePlanSession(manager) {
 			manager.appendCustomEntry(stateType, { active: true });
 			active = true;
 			history = [];
-			lastPlan = confirmation = handoff = undefined;
+			lastPlan = confirmation = handoffId = undefined;
 		},
 		requestExecution() {
 			if (!lastPlan) throw new Error("Complete a Plan reply before switching to Auto execution.");
@@ -55,16 +58,29 @@ export function nativePlanSession(manager) {
 			if (!active || !confirmation || token !== confirmation.token || performance.now() >= confirmation.expiresAt) {
 				throw new Error("Plan confirmation is missing, stale, or belongs to another session. Use /plan execute again.");
 			}
-			manager.appendCustomEntry(stateType, { active: false });
-			handoff = lastPlan;
+			handoffId = manager.appendCustomEntry(stateType, { active: false, planEntryId: lastPlan });
 			active = false;
 			history = [];
 			lastPlan = confirmation = undefined;
 		},
-		takeHandoff() {
-			const text = handoff;
-			handoff = undefined;
-			return text;
+		pendingHandoff() {
+			if (!handoffId) return;
+			const saved = manager.getBranch();
+			const index = saved.findIndex((entry) => entry.id === handoffId);
+			// Pi persists this custom message alongside the accepted user message
+			// before inference. Rejected prompts never consume the saved reference.
+			if (saved.slice(index + 1).some((entry) =>
+				entry.type === "custom_message" && entry.customType === handoffType && entry.details?.handoffId === handoffId)) {
+				handoffId = undefined;
+				return;
+			}
+			const planEntryId = saved[index]?.data?.planEntryId;
+			if (typeof planEntryId !== "string") return;
+			const reply = manager.getEntry(planEntryId);
+			const text = reply?.data?.content;
+			if (reply?.type !== "custom" || reply.customType !== dialogueType || reply.data?.role !== "assistant" ||
+				reply.data.waiting || typeof text !== "string" || text.length > planTextLimit) return;
+			return { id: handoffId, text };
 		},
 		begin(prompt) {
 			const user = { role: "user", content: displayPlanText(prompt), timestamp: Date.now() };
@@ -76,10 +92,29 @@ export function nativePlanSession(manager) {
 			const answer = { role: "assistant", content: text, timestamp: Date.now() };
 			const id = manager.appendCustomEntry(dialogueType, { ...answer, ...(waiting ? { waiting: true } : {}) });
 			history = [...history, user, answer].slice(-planHistoryLimit);
-			lastPlan = waiting ? undefined : text;
+			lastPlan = waiting ? undefined : id;
 			return manager.getEntry(id);
 		},
 	};
+}
+
+// Attach the confirmed reference only to the first accepted execution turn.
+export function registerNativePlanHandoff(pi, currentHandoff) {
+	pi.on("before_agent_start", (event) => {
+		const handoff = currentHandoff();
+		if (event.messageType !== "user" || !handoff) return;
+		return { message: {
+			customType: handoffType,
+			content: `The user confirmed switching to Auto. Here is the Plan reply for reference only. Follow the user's new request.\n\n${handoff.text}`,
+			display: false,
+			details: { handoffId: handoff.id },
+		} };
+	});
+	pi.on("context", ({ messages }) => {
+		const id = currentHandoff()?.id;
+		return { messages: messages.filter((message) => message.role !== "custom" || message.customType !== handoffType ||
+			(id !== undefined && message.details?.handoffId === id)) };
+	});
 }
 
 export function runNativePlan({ sandbox, runtime, model, history, prompt, signal, ask, report }) {
