@@ -11,7 +11,7 @@ import { readFrames } from "./jsonl.mjs";
 import { nativePlanSession, nativePlanVersion, parseNativePlan, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
 import { missingReviewAncestor, missingReviewBranch, unsupportedReviewCheckout } from "./review-git.mjs";
-import { appendReviewDelta, parseSandboxReview, reviewReportEvents, reviewScope, streamReview } from "./review.mjs";
+import { appendReviewDelta, assistantTextEvents, parseSandboxReview, reviewReportEvents, reviewScope, streamReview } from "./review.mjs";
 import { SandboxRpcResumeError, sandboxRpcSessions } from "./rpc-sessions.mjs";
 
 const maxRequest = 256 * 1024;
@@ -214,8 +214,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 			signal.throwIfAborted();
 			if (!result) return;
 			output({ type: "entry_appended", entry: plan.finish(user, result) });
-			const response = { ...result.response, stopReason: "stop", content: [{ type: "text", text: result.text }] };
-			for (const event of reviewReportEvents(response, result.text)) output(event);
+			for (const event of assistantTextEvents({ ...result.response, stopReason: "stop" }, result.text)) output(event);
 		}).catch(() => {
 			if (!active.cancelled) {
 				failure = signal.aborted ? "The Plan turn timed out." : "The Plan turn could not be completed.";

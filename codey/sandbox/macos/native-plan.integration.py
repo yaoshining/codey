@@ -63,6 +63,9 @@ class Model(BaseHTTPRequestHandler):
             expected = {"kind": "custom", "text": "CSV please"} if "custom" in text else {"kind": "option", "optionId": "markdown"}
             assert answer["answer"] == expected
             return "PLAN_WITH_CUSTOM" if "custom" in text else "PLAN_WITH_CHOICE", []
+        if text == "long plan fixture":
+            assert tools == PLAN_TOOLS
+            return "计划" * 7300 + "END_VISIBLE", []
         if text == "Markdown please":
             assert any("Which format?" in str(item["content"]) for item in messages[:latest])
         assert tools == PLAN_TOOLS
@@ -149,6 +152,7 @@ def run(binary):
             assert not any(f.get("method") == "select" for f in legacy.seen)
             legacy.request("prompt", message="/plan execute", succeeds=False)
             plan(legacy, "Markdown please", "PLAN_STILL_READ_ONLY")
+            plan(legacy, "long plan fixture", "END_VISIBLE")
             legacy.request("prompt", message="/plan cancel")
             assert legacy.request("get_state")["codeyPlanActive"]
             legacy.request("prompt", message="/plan execute", succeeds=False)
