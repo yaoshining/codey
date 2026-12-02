@@ -14,8 +14,8 @@ export function parseNativePlan(message) {
 	return match && (match[1] ?? "");
 }
 
-export function nativePlanSession(manager) {
-	const branch = manager.getBranch();
+export function nativePlanSession(manager, { restore = true } = {}) {
+	const branch = restore ? manager.getBranch() : [];
 	const index = branch.findLastIndex((entry) => entry.type === "custom" && entry.customType === stateType);
 	const state = branch[index];
 	let active = state?.data?.active === true;
@@ -49,10 +49,16 @@ export function nativePlanSession(manager) {
 			history = [];
 			lastPlan = confirmation = handoffId = undefined;
 		},
-		requestExecution() {
-			if (!lastPlan) throw new Error("Complete a Plan reply before switching to Auto execution.");
+		discard() {
+			manager.appendCustomEntry(stateType, { active: false });
+			active = false;
+			history = [];
+			lastPlan = confirmation = handoffId = undefined;
+		},
+		requestExecution(mode = "Auto") {
+			if (!lastPlan) throw new Error(`Complete a Plan reply before switching to ${mode} execution.`);
 			confirmation = { token: randomUUID(), expiresAt: performance.now() + 120_000 };
-			return { token: confirmation.token, timeout: 120_000, message: "Switch to the original Auto execution mode? Send a new task after confirming." };
+			return { token: confirmation.token, timeout: 120_000, message: `Switch to the original ${mode} execution mode? Send a new task after confirming.` };
 		},
 		confirm(token) {
 			if (!active || !confirmation || token !== confirmation.token || performance.now() >= confirmation.expiresAt) {
@@ -105,7 +111,7 @@ export function registerNativePlanHandoff(pi, currentHandoff) {
 		if (event.messageType !== "user" || !handoff) return;
 		return { message: {
 			customType: handoffType,
-			content: `The user confirmed switching to Auto. Here is the Plan reply for reference only. Follow the user's new request.\n\n${handoff.text}`,
+			content: `The user confirmed switching to ${handoff.mode ?? "Auto"}. Here is the Plan reply for reference only. Follow the user's new request.\n\n${handoff.text}`,
 			display: false,
 			details: { handoffId: handoff.id },
 		} };

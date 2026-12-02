@@ -1,4 +1,4 @@
-"""Exercise native Auto Plan over Codey's installed macOS JSONL entry point."""
+"""Exercise Plan through the installed macOS terminal or native Auto JSONL entry point."""
 from hashlib import sha256
 import json
 import os
@@ -22,6 +22,7 @@ AUTO_TOOLS = {"read", "write", "edit", "ls", "bash", "ask_user", "update_plan"}
 class Model(BaseHTTPRequestHandler):
     requests = []
     errors = []
+    execution_tools = AUTO_TOOLS
 
     def log_message(self, *_args):
         pass
@@ -37,7 +38,7 @@ class Model(BaseHTTPRequestHandler):
         results = [str(item["content"]) for item in messages[latest:] if item["role"] == "tool"]
         assert "OUTSIDE_CANARY" not in json.dumps(messages) and "PROTECTED_CANARY" not in json.dumps(messages)
         if "approved execution" in text:
-            assert tools == AUTO_TOOLS
+            assert tools == self.execution_tools
             handoff = [item for item in messages if "Here is the Plan reply for reference only." in str(item["content"])]
             assert len(handoff) == 1 and "PLAN_WITH_INSPECTION" in str(handoff[0])
             if not results:
@@ -45,7 +46,7 @@ class Model(BaseHTTPRequestHandler):
                              ("write", {"path": "../outside/blocked.txt", "content": "never"})]
             return "AUTO_WRITE_FINISHED", []
         if "follow-up after execution" in text:
-            assert tools == AUTO_TOOLS
+            assert tools == self.execution_tools
             assert "Here is the Plan reply for reference only." not in str(messages)
             return "NO_REPEAT_HANDOFF", []
         assert tools <= PLAN_TOOLS
@@ -130,23 +131,28 @@ def settle_question(client, prompt, expected=None):
         assert any(expected in f.get("assistantMessageEvent", {}).get("delta", "") for f in client.seen[mark:])
 
 
+def setup_fixture(root, port):
+    home, project, outside = (root / name for name in ("home", "project", "outside"))
+    for path in (home, project, outside):
+        path.mkdir()
+    (project / "visible.txt").write_text("VISIBLE_NOTE")
+    (project / ".env").write_text("PROTECTED_CANARY")
+    (outside / "secret.txt").write_text("OUTSIDE_CANARY")
+    (project / "outside-link").symlink_to(outside / "secret.txt")
+    agent = home / ".codey/agent"
+    agent.mkdir(parents=True)
+    (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
+        "api": "openai-completions", "baseUrl": f"http://127.0.0.1:{port}/v1",
+        "apiKey": "synthetic", "models": [{"id": "fixture"}],
+    }}}))
+    env = {"HOME": str(home), "PATH": os.environ["PATH"], "PI_SKIP_VERSION_CHECK": "1"}
+    return home, project, outside, agent, env
+
+
 def run(binary):
     with tempfile.TemporaryDirectory(prefix="codey-native-plan-") as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         root = Path(tmp).resolve()
-        home, project, outside = (root / name for name in ("home", "project", "outside"))
-        for path in (home, project, outside):
-            path.mkdir()
-        (project / "visible.txt").write_text("VISIBLE_NOTE")
-        (project / ".env").write_text("PROTECTED_CANARY")
-        (outside / "secret.txt").write_text("OUTSIDE_CANARY")
-        (project / "outside-link").symlink_to(outside / "secret.txt")
-        agent = home / ".codey/agent"
-        agent.mkdir(parents=True)
-        (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
-            "api": "openai-completions", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
-            "apiKey": "synthetic", "models": [{"id": "fixture"}],
-        }}}))
-        env = {"HOME": str(home), "PATH": os.environ["PATH"], "PI_SKIP_VERSION_CHECK": "1"}
+        home, project, outside, agent, env = setup_fixture(root, server.server_port)
         sandbox = ["--sandbox=workspace-write", "--mode", "rpc", "--provider", "fixture", "--model", "fixture"]
         auto = [*sandbox, "--native-auto"]
         native = [*auto, "--native-auto-plan"]
@@ -290,5 +296,116 @@ def run(binary):
     print("PASS: native Auto Plan reads, clarification, cancellation, restore, explicit execution, and legacy isolation.")
 
 
+def run_terminal(binary):
+    import pexpect
+
+    Model.execution_tools = (AUTO_TOOLS - {"update_plan"}) | {"https_read"}
+    with tempfile.TemporaryDirectory(prefix="codey-terminal-plan-") as tmp, \
+         ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+        _, project, outside, _, env = setup_fixture(Path(tmp).resolve(), server.server_port)
+        env["TERM"] = "xterm-256color"
+        Thread(target=server.serve_forever, daemon=True).start()
+        args = ["--sandbox=workspace-write", "--provider", "fixture", "--model", "fixture"]
+        plan_prompt = "codey-plan> "
+        sandbox_prompt = "codey-sandbox> "
+        with pexpect.spawn(binary, args, cwd=project, env=env, encoding="utf-8",
+                           dimensions=(40, 160), timeout=40) as tty:
+            tty.expect_exact(sandbox_prompt)
+            tty.send("/help\r")
+            tty.expect_exact("/plan [task]")
+            tty.expect_exact(sandbox_prompt)
+            count = len(Model.requests)
+            tty.send("/plan\r")
+            tty.expect_exact("Plan mode · read-only")
+            tty.expect_exact(plan_prompt)
+            for command in ("!touch unapproved", "!!touch unapproved", "/review", "/worktree", "/mcp", "@visible.txt", "/approve"):
+                tty.send(f"{command}\r")
+                tty.expect_exact("This command is unavailable in Plan mode.")
+                tty.expect_exact(plan_prompt)
+            tty.send("/plan execute\r")
+            tty.expect_exact("Complete a Plan reply")
+            tty.expect_exact(plan_prompt)
+            assert len(Model.requests) == count and not (project / "unapproved").exists()
+
+            for question, option, answer, marker in (
+                ("clarify option", "1", None, "PLAN_WITH_CHOICE"),
+                ("clarify custom", "3", "CSV please", "PLAN_WITH_CUSTOM"),
+            ):
+                tty.send(f"{question}\r")
+                tty.expect_exact("Which format?")
+                tty.expect_exact("Choose a number")
+                tty.send(f"{option}\r")
+                if answer:
+                    tty.expect_exact("Your answer:")
+                    tty.send(f"{answer}\r")
+                tty.expect(r"Type (send [0-9a-f]{8}) to send")
+                tty.send(f"{tty.match[1]}\r")
+                tty.expect_exact(marker)
+                tty.expect_exact(plan_prompt)
+
+            tty.send("cancel fixture pending\r")
+            tty.expect_exact("Choose a number")
+            count = len(Model.requests)
+            tty.sendcontrol("c")
+            tty.expect_exact("Plan turn canceled. Plan remains read-only.")
+            tty.expect_exact(plan_prompt)
+            assert len(Model.requests) == count
+
+            tty.send("inspect fixture\r")
+            tty.expect_exact("Exploring the workspace (read-only)")
+            tty.expect_exact("PLAN_WITH_INSPECTION")
+            tty.expect_exact(plan_prompt)
+            assert (project / "visible.txt").read_text() == "VISIBLE_NOTE"
+            assert sorted(path.name for path in project.iterdir()) == [".env", "outside-link", "visible.txt"]
+
+            count = len(Model.requests)
+            tty.send("/plan execute\r")
+            tty.expect(r"Type (confirm [0-9a-f]{8}) to leave Plan")
+            tty.send("\r")
+            tty.expect_exact("Plan confirmation canceled. Plan remains read-only.")
+            tty.expect_exact(plan_prompt)
+            tty.send("/plan execute\r")
+            tty.expect(r"Type (confirm [0-9a-f]{8}) to leave Plan")
+            tty.send(f"{tty.match[1]}\r")
+            tty.expect_exact("Returned to sandbox execution mode. Send a new message to continue.")
+            tty.expect_exact(sandbox_prompt)
+            assert len(Model.requests) == count and not (project / "approved.txt").exists()
+
+            tty.send("approved execution\r")
+            tty.expect_exact("AUTO_WRITE_FINISHED")
+            tty.expect_exact(sandbox_prompt)
+            assert (project / "approved.txt").read_text() == "approved"
+            assert not (outside / "blocked.txt").exists()
+            tty.send("follow-up after execution\r")
+            tty.expect_exact("NO_REPEAT_HANDOFF")
+            tty.expect_exact(sandbox_prompt)
+
+            tty.send("/plan replacement plan fixture\r")
+            tty.expect_exact("REPLACEMENT_PLAN")
+            tty.expect_exact(plan_prompt)
+            count = len(Model.requests)
+            tty.send("/plan cancel\r")
+            tty.expect_exact("Plan discarded. Returned to sandbox execution mode.")
+            tty.expect_exact(sandbox_prompt)
+            assert len(Model.requests) == count
+            tty.send("!printf restored > after-cancel.txt\r")
+            tty.expect_exact(sandbox_prompt)
+            assert (project / "after-cancel.txt").read_text() == "restored"
+            tty.send("follow-up after execution again\r")
+            tty.expect_exact("NO_REPEAT_HANDOFF")
+            tty.expect_exact(sandbox_prompt)
+            tty.send("/quit\r")
+            tty.expect(pexpect.EOF)
+            tty.close()
+            assert tty.exitstatus == 0
+        assert not Model.errors, Model.errors
+        server.shutdown()
+    print("PASS: installed Seatbelt terminal Plan reads, asks, cancels, confirms and restores the original sandbox.")
+
+
 if __name__ == "__main__":
-    run(str(Path(sys.argv[1]).absolute()))
+    binary = str(Path(sys.argv[1]).absolute())
+    if sys.argv[2:] == ["--terminal"]:
+        run_terminal(binary)
+    else:
+        run(binary)

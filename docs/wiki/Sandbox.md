@@ -20,6 +20,10 @@ codey --sandbox workspace-write --workspace /path/to/task
 
 在沙箱终端运行 `/review --commit <完整 SHA>`，只比较该本地非合并提交和它的父提交。根提交与空树比较。需要完整 40 位 SHA，父提交缺失时会停止。原生 Auto RPC 客户端可在 `get_state.codeyCommitReviewVersion` 为 `1` 时使用同一语法。ACP 暂不支持。
 
+### 终端只读 Plan
+
+在沙箱的交互终端输入 `/plan` 或 `/plan <任务>`。目录浏览和有限文本读取由只读 Seatbelt worker 执行，也可在终端回答模型的结构化提问。Plan 中不可用手动 shell、HTTPS 审批、审查或工作树管理。`/plan cancel` 丢弃计划并回到沙箱执行模式。`/plan execute` 经确认回到原权限，必须再发一条消息才开始执行。
+
 ### macOS 沙箱 RPC 与 T3
 
 在任务目录用 `codey --sandbox workspace-write --mode rpc` 启动 JSONL 服务。客户端可查看可用模型、选择模型、发送文本、接收流式事件和取消。默认会话保存在宿主的 `~/.codey/agent/sandbox-rpc/`，按工作区隔离。用 `--no-session` 可只在内存运行。恢复只接受同一工作区内由此入口创建的会话文件。

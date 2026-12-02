@@ -19,6 +19,8 @@ import { manageSkillTrust } from "./acp-skills.mjs";
 import { hostModel } from "./host-model.mjs";
 import { httpsReadTool } from "./https-read.mjs";
 import { projectDomains } from "./project-domains.mjs";
+import { nativePlanSession, parseNativePlan } from "./plan.mjs";
+import { runTerminalPlan } from "./terminal-plan.mjs";
 import { finalizedQuestionText, sandboxQuestionExtensions, terminalQuestion } from "./questions.mjs";
 import { openSeatbelt, SeatbeltUnavailableError, validateWorkspaceRoots } from "./seatbelt.mjs";
 import { nativeAutoVersion, runSandboxRpc } from "./rpc.mjs";
@@ -36,7 +38,8 @@ const help = `Usage: codey --sandbox workspace-write [--workspace <directory>] [
 Open an interactive macOS session using the current files. Shell and file tools
 run offline in Seatbelt. A model can request one HTTPS read for your approval.
 Model requests run on the host.
-Supported terminal commands: /review [local-branch], /review --commit <full-sha>, /worktree, /help, /quit, !command, !!command.`;
+Plan: /plan [task] to explore read-only, /plan execute to confirm leaving Plan, /plan cancel to discard.
+Other terminal commands: /review [local-branch], /review --commit <full-sha>, /worktree, /help, /quit, !command, !!command.`;
 const loginGuidance = "Exit with /quit, run regular codey and use /login there, then reopen this sandbox.";
 const noModel = `No models available. ${loginGuidance}`;
 
@@ -200,7 +203,7 @@ async function launch() {
 			workspace = nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
 			if (!lstatSync(workspace).isDirectory()) throw new Error("The workspace must be a directory.");
 			initial = await openSeatbelt(workspace, home, signal, {
-				permissionCeiling, planInspection: nativeAutoPlan && !values["no-tools"],
+				permissionCeiling, planInspection: (!rpc && !acp) || (nativeAutoPlan && !values["no-tools"]),
 			});
 		}
 		hostDir = mkdtempSync("/private/tmp/codey-sandbox-model-");
@@ -286,20 +289,33 @@ async function launch() {
 		input = createInterface({ input: process.stdin, output: process.stdout, prompt: "codey-sandbox> " });
 		const closed = new AbortController();
 		input.once("close", () => closed.abort());
-		function createSession(cwd, sandbox, current) {
+		const ask = (question, signal) => terminalQuestion(input, closed.signal, question, signal);
+		async function createSession(cwd, sandbox, current) {
 			const manager = SessionManager.inMemory(cwd);
 			const sessionManager = current ? SessionManager.inMemory(cwd, undefined, [
 				manager.getHeader(), ...structuredClone(current.sessionManager.getBranch()),
 			]) : manager;
-			return newSession(cwd, sandbox, sessionManager, model, [
+			// A workspace switch can copy conversation history, but its Plan starts fresh.
+			const plan = nativePlanSession(sessionManager, { restore: false });
+			let handoff;
+			const { session } = await newSession(cwd, sandbox, sessionManager, model, [
 				httpsReadTool(terminalApproval(input, cwd, closed.signal), projectDomains(home, cwd).has),
-			], (question, signal) => terminalQuestion(input, closed.signal, question, signal));
+			], ask, undefined, () => true, () => handoff);
+			async function prompt(text) {
+				const pending = plan.pendingHandoff();
+				handoff = pending && { ...pending, mode: "sandbox execution" };
+				try {
+					await session.prompt(text, { expandPromptTemplates: false });
+				} finally {
+					handoff = undefined;
+				}
+			}
+			return { session, plan, prompt };
 		}
-		const { session } = await createSession(workspace, initial);
-		const state = { workspace, sandbox: initial, session };
+		const state = { workspace, sandbox: initial, ...await createSession(workspace, initial) };
 		initial = undefined;
 		// The SDK's Agent can expose a placeholder even when model selection returned nothing.
-		await readCommands(state, home, runtime, model, input, createSession);
+		await readCommands(state, home, runtime, model, input, createSession, ask);
 	} finally {
 		finishedStartup();
 		input?.close();
@@ -337,7 +353,7 @@ async function reviewChanges(sandbox, runtime, model, signal, base, commit) {
 	}
 }
 
-async function readCommands(state, home, runtime, model, input, createSession) {
+async function readCommands(state, home, runtime, model, input, createSession, ask) {
 	const root = state.workspace;
 	console.log(`Codey macOS sandbox (workspace-write): ${display(root)}`);
 	if (model) console.log(`Model: ${display(model.provider)}/${display(model.id)}`);
@@ -348,7 +364,7 @@ async function readCommands(state, home, runtime, model, input, createSession) {
 	input.on("SIGINT", () => {
 		if (active) {
 			active.abort();
-			void state.session.abort();
+			if (!state.plan.active) void state.session.abort();
 		} else {
 			input.close();
 		}
@@ -367,23 +383,21 @@ async function readCommands(state, home, runtime, model, input, createSession) {
 	let unsubscribe = state.session.subscribe(onEvent);
 	async function switchWorkspace(request, signal) {
 		request.verify();
-		const sandbox = await openSeatbelt(request.path, home);
+		const sandbox = await openSeatbelt(request.path, home, signal, { planInspection: true });
 		let next;
 		try {
 			signal.throwIfAborted();
 			request.verify();
-			next = (await createSession(request.path, sandbox, request.keepHistory ? state.session : undefined)).session;
+			next = await createSession(request.path, sandbox, request.keepHistory ? state.session : undefined);
 			signal.throwIfAborted();
 		} catch (error) {
-			try { next?.dispose(); } finally { sandbox.close(); }
+			try { next?.session.dispose(); } finally { sandbox.close(); }
 			throw error;
 		}
 		const old = { ...state };
 		unsubscribe();
-		state.workspace = request.path;
-		state.sandbox = sandbox;
-		state.session = next;
-		unsubscribe = next.subscribe(onEvent);
+		Object.assign(state, { workspace: request.path, sandbox, ...next });
+		unsubscribe = state.session.subscribe(onEvent);
 		try {
 			try { old.session.dispose(); } finally { old.sandbox.close(); }
 		} catch {
@@ -398,8 +412,13 @@ async function readCommands(state, home, runtime, model, input, createSession) {
 			if (text === "/quit") break;
 			active = new AbortController();
 			try {
-				const review = parseSandboxReview(text, { allowCommit: true });
+				const planAction = parseNativePlan(text);
+				const review = !state.plan.active && parseSandboxReview(text, { allowCommit: true });
 				if (text === "/help") console.log(help);
+				else if (planAction !== null || (state.plan.active && text)) {
+					await runTerminalPlan({ action: planAction, text, plan: state.plan, sandbox: state.sandbox,
+						runtime, model, input, signal: active.signal, ask });
+				}
 				else if (review) await reviewChanges(state.sandbox, runtime, model, active.signal, review.base, review.commit);
 				else if (text === "/worktree") {
 					const request = await worktreeMenu(input, root, home, state.workspace, active.signal);
@@ -421,7 +440,7 @@ async function readCommands(state, home, runtime, model, input, createSession) {
 						state.session.recordBashResult(command, { output, exitCode: result.exitCode ?? 0, cancelled: false, truncated: false }, { excludeFromContext });
 					}
 				} else if (text) {
-					if (model) await state.session.prompt(text, { expandPromptTemplates: false });
+					if (model) await state.prompt(text);
 					else console.error(noModel);
 				}
 			} catch (error) {
@@ -432,6 +451,7 @@ async function readCommands(state, home, runtime, model, input, createSession) {
 			} finally {
 				active = undefined;
 			}
+			input.setPrompt(state.plan.active ? "codey-plan> " : "codey-sandbox> ");
 			input.prompt();
 		}
 	} finally {
