@@ -66,6 +66,15 @@ def run(binary):
                            "ignore-canary", "secret-canary", str(root)):
                 assert marker not in evidence, marker
 
+        def check_committed(expected, other_branch):
+            request = Model.requests[-1]
+            evidence = json.dumps(request["messages"])
+            assert not request.get("tools"), request
+            assert "Committed changes since merge base" in evidence and expected in evidence
+            for marker in (other_branch, "-STAGED", "-UNSTAGED", "-NEW",
+                           "ignore-canary", "secret-canary", str(root)):
+                assert marker not in evidence, marker
+
         git("init", "-qb", "main")
         git("config", "user.name", "Fixture")
         git("config", "user.email", "fixture@example.invalid")
@@ -76,6 +85,9 @@ def run(binary):
         git("worktree", "add", "-qb", "task", str(linked))
         (linked / "tracked.txt").write_text("linked-HEAD\n")
         git("commit", "-qam", "linked branch", cwd=linked)
+        (source / "base-commit.txt").write_text("base-COMMITTED\n")
+        git("add", "base-commit.txt")
+        git("commit", "-qm", "diverge from task")
         git("pack-refs", "--all")
         (source / "tracked.txt").write_text("base-STAGED\n")
         git("add", "tracked.txt")
@@ -102,9 +114,9 @@ def run(binary):
         with pexpect.spawn(binary, args, cwd=str(linked), env=env, encoding="utf-8", timeout=30) as tty:
             tty.expect_exact(prompt)
 
-            def begin():
-                tty.send("/review\r")
-                tty.expect_exact(start)
+            def begin(branch=None):
+                tty.send(f"/review {branch}\r" if branch else "/review\r")
+                tty.expect_exact(f">> Code review started: commits since merge base with {branch} <<" if branch else start)
 
             def end():
                 tty.expect_exact(finish)
@@ -122,13 +134,18 @@ def run(binary):
             end()
             inspect_request()
             assert len(Model.requests) == 1 and snapshot() == before
+            begin("main")
+            tty.expect_exact("STREAMED_REVIEW_LAST")
+            end()
+            check_committed("linked-HEAD", "base-COMMITTED")
+            assert len(Model.requests) == 2 and snapshot() == before
             Model.review_gate.clear()
-            begin()
+            begin("main")
             tty.expect_exact("STREAMED_REVIEW_FIRST")
             tty.sendcontrol("c")
             tty.expect_exact("Code review canceled.")
             end()
-            assert len(Model.requests) == 2 and snapshot() == before
+            assert len(Model.requests) == 3 and snapshot() == before
             Model.review_gate.set()
             tty.send("/quit\r")
             tty.expect(pexpect.EOF)
@@ -137,12 +154,16 @@ def run(binary):
         reset()
         clean = snapshot()
         with Rpc(binary, [*args, "--mode", "rpc", "--native-auto"], linked, env) as rpc:
-            assert rpc.request("get_state")["codeyCurrentReviewVersion"] == 1
-            rpc.request("prompt", message="/review main", succeeds=False)
+            state = rpc.request("get_state")
+            assert state["codeyCurrentReviewVersion"] == state["codeyBaseReviewVersion"] == 1
+            for target in ("--all", "HEAD", "main task", "missing"):
+                rpc.request("prompt", message=f"/review {target}", succeeds=False)
+            rpc.request("prompt", message="/review task")
+            rpc.until(lambda frame: frame.get("type") == "agent_settled")
             assert rpc.request("prompt", message="/review") == {"disposition": "handled"}
             rpc.until(lambda frame: frame.get("type") == "agent_settled")
             assert any(frame.get("message") == "No changes to review." for frame in rpc.seen)
-            assert len(Model.requests) == 2 and snapshot() == clean
+            assert len(Model.requests) == 3 and snapshot() == clean
 
             dirty()
             before = snapshot()
@@ -152,12 +173,16 @@ def run(binary):
             assert any("STREAMED_REVIEW_LAST" in str(frame) for frame in rpc.seen[mark:]
                        if frame.get("type") == "message_end")
             inspect_request()
-            assert len(Model.requests) == 3 and snapshot() == before
+            assert len(Model.requests) == 4 and snapshot() == before
+            assert rpc.request("prompt", message="/review main") == {"disposition": "handled"}
+            rpc.until(lambda frame: frame.get("type") == "agent_settled")
+            check_committed("linked-HEAD", "base-COMMITTED")
+            assert len(Model.requests) == 5 and snapshot() == before
             Model.review_gate.clear()
             Model.started.clear()
             mark = len(rpc.seen)
-            rpc.send({"type": "prompt", "id": "review-to-cancel", "message": "/review"})
-            rpc.until(lambda frame: frame.get("message") == start)
+            rpc.send({"type": "prompt", "id": "review-to-cancel", "message": "/review main"})
+            rpc.until(lambda frame: frame.get("message") == ">> Code review started: commits since merge base with main <<")
             assert Model.started.wait(12), "The loopback model did not receive the review request."
             rpc.request("abort")
             settled = next((frame for frame in rpc.seen[mark:] if frame.get("type") == "agent_settled"), None)
@@ -168,7 +193,15 @@ def run(binary):
             assert not rpc.request("get_state")["isStreaming"]
             assert snapshot() == before
             Model.review_gate.set()
-        print("PASS: native Auto reviews the same linked checkout, denies review arguments, and cancels safely.", flush=True)
+        print("PASS: native Auto reviews current and committed linked changes, rejects invalid branches, and cancels safely.", flush=True)
+
+        with Rpc(binary, [*args, "--mode", "rpc", "--native-auto"], source, env) as rpc:
+            before = snapshot()
+            assert rpc.request("prompt", message="/review task") == {"disposition": "handled"}
+            rpc.until(lambda frame: frame.get("type") == "agent_settled")
+            check_committed("base-COMMITTED", "linked-HEAD")
+            assert snapshot() == before
+        print("PASS: the same read-only base review works from the primary checkout.", flush=True)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ codey --sandbox workspace-write --workspace /path/to/task
 
 允许编辑工作区及私有临时目录，包括现有 worktree 和未提交文件。用户 Home、常见凭据文件和 Git 管理路径受保护。可用 `!` 或 `!!` 执行离线命令，`!!` 的输出不进入模型上下文。退出后不会保存这次沙箱会话。MCP、扩展、项目资源自动发现和附件不可用。缺少 Seatbelt 或启动检查失败时，Codey 会停止。 [macOS 详细边界](../../codey/sandbox/macos/README.md)
 
-在本地仓库或已注册的 Git linked worktree 根目录运行沙箱，输入 `/review` 可流式审查当前工作树的暂存、未暂存和未忽略的未跟踪文本改动。审查使用项目的忽略规则和共享 Git 目录中的 `info/exclude`。只读 Git worker 使用当前工作树的 HEAD 和索引，模型经宿主收取有大小限制的补丁，审查轮没有工具。结果直接显示在当前对话，Ctrl+C 可中止并继续输入。带基准分支的审查、受保护文件、符号链接和非文本改动不受支持。请把其他敏感资料放在工作区外。普通模式 `/review` 仍支持原有范围。
+在本地仓库或已注册的 Git linked worktree 根目录运行沙箱，输入 `/review` 可流式审查当前工作树的暂存、未暂存和未忽略的未跟踪文本改动。审查使用项目的忽略规则和共享 Git 目录中的 `info/exclude`。只读 Git worker 使用当前工作树的 HEAD 和索引，模型经宿主收取有大小限制的补丁，审查轮没有工具。结果直接显示在当前对话，Ctrl+C 可中止并继续输入。`/review main` 只审查从本地 `main` 与当前 HEAD 的共同祖先到 HEAD 的已提交改动。此模式忽略暂存、未暂存和未跟踪文件，只接受本地分支名。受保护文件、符号链接和非文本改动不受支持。请把其他敏感资料放在工作区外。普通模式 `/review` 仍支持原有范围。
 
 ### macOS 沙箱 RPC 与 T3
 
@@ -65,7 +65,7 @@ codey sandbox --commit HEAD --image "$image"
 
 兼容的原生客户端可用 `codey --sandbox=workspace-write --mode rpc --native-auto` 启动。Codey 通过启动检查后才报告 Auto 已就绪。工作区内允许的编辑和离线命令在 Seatbelt 内直接执行。工具联网、MCP、受保护路径与工作区外写入会被拒绝。
 
-Y3 原生 Codey Auto 的 `/review` 使用同一个只读 worker，也可审查当前 linked worktree 的未提交改动。
+Y3 原生 Codey Auto 的 `/review` 使用同一个只读 worker，也可审查当前 linked worktree 的未提交改动。Codey 原生 RPC 提供 `codeyBaseReviewVersion: 1` 标记供客户端接入基准分支审查。当前 Y3 原生 Auto 只转发不带参数的 `/review`。
 
 隔离不可用时，Codey 返回明确的启动状态并退出。客户端可在新会话中提示切回 Supervised，再走已有的人工审批流程。正在运行或已保存的 Auto 会话需要原模式与工作区，不会降级，也不会迁移普通或 ACP 会话。此接口需要客户端接入。[启动与回退契约](../../codey/sandbox/macos/README.md#native-codey-rpc-auto)
 

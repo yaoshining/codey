@@ -1,10 +1,24 @@
 // Collect a bounded diff with the Seatbelt review worker, then call the model without tools.
 import { stripVTControlCharacters } from "node:util";
 import { reviewSystemPrompt } from "../../review-prompt.mjs";
+import { invalidReviewBranch, isLocalReviewBranch } from "./review-git.mjs";
 
-/** Review only the current checkout's changes. Send neither session history nor tools to the model. */
-export async function streamCurrentReview({ sandbox, runtime, model, signal, onDelta }) {
-	const { patches } = await sandbox.review(signal);
+/** Match the review command and validate its optional local branch. */
+export function parseSandboxReview(message) {
+	const text = message.trim();
+	if (!/^\/review(?:\s|$)/.test(text)) return;
+	const match = /^\/review(?:[ \t]+(\S+))?$/.exec(text);
+	if (!match || (match[1] !== undefined && !isLocalReviewBranch(match[1]))) throw new Error(invalidReviewBranch);
+	return { base: match[1] };
+}
+
+export function reviewScope(base) {
+	return base ? `commits since merge base with ${base}` : "current changes";
+}
+
+/** Stream a bounded review without sending session history or tools to the model. */
+export async function streamReview({ sandbox, runtime, model, signal, base, onDelta }) {
+	const { patches } = await sandbox.review(signal, base);
 	signal.throwIfAborted();
 	if (!patches.length) return { notice: "No changes to review." };
 	if (!model) throw new Error("No models available. Configure login in ordinary Codey and restart the sandbox.");

@@ -6,8 +6,8 @@ import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/
 import { codexSpeedTiers, codexSpeedVersion, createCodexSpeed } from "../../extensions/codex-speed.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
-import { unsupportedReviewCheckout } from "./review-git.mjs";
-import { appendReviewDelta, reviewReportEvents, streamCurrentReview } from "./review.mjs";
+import { missingReviewAncestor, missingReviewBranch, unsupportedReviewCheckout } from "./review-git.mjs";
+import { appendReviewDelta, parseSandboxReview, reviewReportEvents, reviewScope, streamReview } from "./review.mjs";
 import { SandboxRpcResumeError, sandboxRpcSessions } from "./rpc-sessions.mjs";
 
 const maxRequest = 256 * 1024;
@@ -93,17 +93,17 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		output({ id, type: "response", command, success: false, error });
 	}
 
-	function startReview(id) {
+	function startReview(id, base) {
 		const reviewController = new AbortController();
 		const active = { cancelled: false, reviewController };
 		turn = active;
 		const notify = (message, notifyType = "info") =>
 			output({ type: "extension_ui_request", method: "notify", message, notifyType });
-		notify(">> Code review started: current changes <<");
+		notify(`>> Code review started: ${reviewScope(base)} <<`);
 		let report = "";
 		let failure;
-		active.done = streamCurrentReview({
-			sandbox, runtime, model: selectedModel(), signal: reviewController.signal,
+		active.done = streamReview({
+			sandbox, runtime, model: selectedModel(), signal: reviewController.signal, base,
 			onDelta(value) {
 				const previousLength = report.length;
 				report = appendReviewDelta(report, value);
@@ -119,8 +119,8 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 			if (active.cancelled) return;
 			const message = error?.message;
 			const reason = message === "The model request failed." || message?.startsWith("No models available.") ||
-				message === unsupportedReviewCheckout
-				? message : "Could not collect or review current changes within the sandbox limits.";
+				[unsupportedReviewCheckout, missingReviewBranch, missingReviewAncestor].includes(message)
+				? message : `Could not collect or review ${base ? "committed" : "current"} changes within the sandbox limits.`;
 			notify(reason, "error");
 			failure = reason;
 		}).finally(() => {
@@ -156,7 +156,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 					...(nativeAuto ? { codeyNativeAuto: { version: nativeAutoVersion, backend: "seatbelt",
 						policy: "workspace-write", workspace, toolsEnabled: nativeAuto.toolsEnabled },
 						codeyServiceTierVersion: codexSpeedVersion } : {}),
-					...(supportsReview ? { codeyCurrentReviewVersion: 1 } : {}),
+					...(supportsReview ? { codeyCurrentReviewVersion: 1, codeyBaseReviewVersion: 1 } : {}),
 				};
 			case "get_commands": return { commands: supportsReview
 				? [{ name: "review", description: "Review current changes in the sandbox", source: "builtin" }]
@@ -187,7 +187,8 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 				if (request.streamingBehavior !== undefined && !["steer", "followUp"].includes(request.streamingBehavior)) {
 					throw new Error("Invalid streaming behavior.");
 				}
-				if (supportsReview && message.trim() === "/review") return startReview(id);
+				const review = supportsReview && parseSandboxReview(message);
+				if (review) return startReview(id, review.base);
 				if (/^\s*[/!@]/.test(message)) throw new Error("Slash commands, manual shell commands and attachments are unavailable in sandbox RPC.");
 				if (!selectedModel()) throw new Error("No model available. Configure login in ordinary Codey and restart the sandbox.");
 				const active = { cancelled: false };

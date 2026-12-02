@@ -22,7 +22,7 @@ import { projectDomains } from "./project-domains.mjs";
 import { finalizedQuestionText, sandboxQuestionExtensions, terminalQuestion } from "./questions.mjs";
 import { openSeatbelt, SeatbeltUnavailableError, validateWorkspaceRoots } from "./seatbelt.mjs";
 import { nativeAutoVersion, runSandboxRpc } from "./rpc.mjs";
-import { streamCurrentReview } from "./review.mjs";
+import { parseSandboxReview, reviewScope, streamReview } from "./review.mjs";
 import { toolDefinitions } from "./tools.mjs";
 import { worktreeMenu } from "./worktree-menu.mjs";
 
@@ -36,7 +36,7 @@ const help = `Usage: codey --sandbox workspace-write [--workspace <directory>] [
 Open an interactive macOS session using the current files. Shell and file tools
 run offline in Seatbelt. A model can request one HTTPS read for your approval.
 Model requests run on the host.
-Supported terminal commands: /review, /worktree, /help, /quit, !command, !!command.`;
+Supported terminal commands: /review [local-branch], /worktree, /help, /quit, !command, !!command.`;
 const loginGuidance = "Exit with /quit, run regular codey and use /login there, then reopen this sandbox.";
 const noModel = `No models available. ${loginGuidance}`;
 
@@ -308,13 +308,13 @@ async function launch() {
 	}
 }
 
-async function reviewChanges(sandbox, runtime, model, signal) {
-	console.log(styleReviewMarker(">> Code review started: current changes <<"));
+async function reviewChanges(sandbox, runtime, model, signal, base) {
+	console.log(styleReviewMarker(`>> Code review started: ${reviewScope(base)} <<`));
 	try {
 		let wroteText = false;
 		let notice;
 		try {
-			({ notice } = await streamCurrentReview({ sandbox, runtime, model, signal, onDelta(value) {
+			({ notice } = await streamReview({ sandbox, runtime, model, signal, base, onDelta(value) {
 				const delta = display(value);
 				if (!delta) return false;
 				process.stdout.write(delta);
@@ -393,9 +393,9 @@ async function readCommands(state, home, runtime, model, input, createSession) {
 			if (text === "/quit") break;
 			active = new AbortController();
 			try {
+				const review = parseSandboxReview(text);
 				if (text === "/help") console.log(help);
-				else if (text === "/review") await reviewChanges(state.sandbox, runtime, model, active.signal);
-				else if (/^\/review\s/.test(text)) console.log("Usage: /review (current changes only)");
+				else if (review) await reviewChanges(state.sandbox, runtime, model, active.signal, review.base);
 				else if (text === "/worktree") {
 					const request = await worktreeMenu(input, root, home, state.workspace, active.signal);
 					if (request) {
