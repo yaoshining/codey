@@ -10,12 +10,12 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 18
     env:
-      REVISION: 8c57981f99c5b35296e9d5e279cb30c350b50814
+      REVISION: 2f0d72de587a63dcd0b7987d1fe246888502226b
       LEGACY: 66a2f25dccf1e630de54f9633ec5350a942fa2f7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 8c57981f99c5b35296e9d5e279cb30c350b50814
+          ref: 2f0d72de587a63dcd0b7987d1fe246888502226b
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
