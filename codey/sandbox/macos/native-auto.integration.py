@@ -80,6 +80,7 @@ def run(binary):
                 state = discovery.request("get_state")
                 assert state["codeyNativeAuto"]["toolsEnabled"] is False and "sessionFile" not in state
                 assert "codeyCurrentReviewVersion" not in state
+                assert "codeyBaseReviewVersion" not in state
                 assert discovery.request("get_commands") == {"commands": []}
                 discovery.request("prompt", message="/review", succeeds=False)
                 assert discovery.request("get_available_models")["models"][0]["id"] == "fixture"
@@ -101,7 +102,7 @@ def run(binary):
                 auto.request("bash", command="echo unavailable", succeeds=False)
                 assert state["codeyCurrentReviewVersion"] == 1
                 assert [item["name"] for item in auto.request("get_commands")["commands"]] == ["review"]
-                for message in ("/review main", "/worktree", "!echo bad", "@secret"):
+                for message in ("/review --bad", "/worktree", "!echo bad", "@secret"):
                     auto.request("prompt", message=message, succeeds=False)
                 auto.request("prompt", message="/review", images=[], succeeds=False)
                 assert not Model.requests

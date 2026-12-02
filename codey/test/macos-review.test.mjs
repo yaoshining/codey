@@ -77,6 +77,12 @@ test("review uses the linked checkout's HEAD and index with the common object st
 	git(repo, "worktree", "add", "-qb", "task", linked);
 	writeFileSync(join(linked, "tracked"), "linked-head\n");
 	git(linked, "commit", "-qam", "linked");
+	writeFileSync(join(repo, "base-commit"), "base-committed\n");
+	git(repo, "add", "base-commit");
+	git(repo, "commit", "-qm", "base divergence");
+	git(repo, "tag", "named-tag");
+	git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+	git(repo, "branch", "unrelated", git(repo, "commit-tree", "HEAD^{tree}", "-m", "unrelated root"));
 	git(repo, "pack-refs", "--all");
 	writeFileSync(join(repo, "tracked"), "base-staged\n");
 	git(repo, "add", "tracked");
@@ -85,7 +91,7 @@ test("review uses the linked checkout's HEAD and index with the common object st
 	writeFileSync(join(linked, "ignored"), "ignore canary\n");
 
 	const metadata = reviewGitDirectories(linked);
-	const review = () => collectSandboxReview(linked, "/usr/bin/git", scratch, metadata);
+	const review = (base) => collectSandboxReview(linked, "/usr/bin/git", scratch, metadata, base);
 	assert.deepEqual(review(), []);
 	writeFileSync(join(linked, "tracked"), "linked-staged\n");
 	git(linked, "add", "tracked");
@@ -99,6 +105,22 @@ test("review uses the linked checkout's HEAD and index with the common object st
 	assert.match(patches[1].patch, /-linked-staged\n\+linked-unstaged/);
 	assert.match(patches[2].patch, /\+linked-untracked/);
 	assert.doesNotMatch(patches.map(({ patch }) => patch).join("\n"), /base-staged|base-only|ignore canary/);
+	const committed = review("main");
+	assert.equal(committed.length, 1);
+	assert.equal(committed[0].kind, "Committed changes since merge base");
+	assert.match(committed[0].patch, /-base\n\+linked-head/);
+	assert.doesNotMatch(committed[0].patch, /base-committed|staged|untracked|ignore canary/);
+	const fromPrimary = collectSandboxReview(repo, "/usr/bin/git", scratch, undefined, "task");
+	assert.equal(fromPrimary.length, 1);
+	assert.match(fromPrimary[0].patch, /\+base-committed/);
+	assert.deepEqual(review("task"), []);
+	for (const name of ["HEAD", "--all", "../main", "refs/heads/main", "main~1", "main task"]) {
+		assert.throws(() => review(name), /with a local branch name/);
+	}
+	for (const name of ["missing", "named-tag", "origin/main", git(repo, "rev-parse", "HEAD")]) {
+		assert.throws(() => review(name), /base branch does not exist/);
+	}
+	assert.throws(() => review("unrelated"), /Could not find a local merge base/);
 	assert.deepEqual(readFileSync(join(repo, ".git/index")), baseIndex);
 	assert.deepEqual(readFileSync(join(metadata.indexDir, "index")), linkedIndex);
 
@@ -112,4 +134,9 @@ test("review uses the linked checkout's HEAD and index with the common object st
 	assert.throws(review, /registered linked worktree/);
 	assert.throws(() => reviewGitDirectories(linked), /registered linked worktree/);
 	writeFileSync(pointer, original);
+	writeFileSync(join(second, ".env"), "synthetic credential marker\n");
+	git(second, "add", "-f", ".env");
+	git(second, "commit", "-qm", "protected file");
+	assert.throws(() => collectSandboxReview(second, "/usr/bin/git", scratch, undefined, "main"),
+		/protected or unsupported file path/);
 });

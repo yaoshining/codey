@@ -26,7 +26,7 @@ try {
 		if (!denied) throw new Error("Seatbelt did not deny access to the host preflight file.");
 		console.log(JSON.stringify({ ready: true }));
 	} else if (name === "review") {
-		console.log(JSON.stringify({ patches: collectSandboxReview(process.cwd(), args.git, process.env.TMPDIR, args.metadata) }));
+		console.log(JSON.stringify({ patches: collectSandboxReview(process.cwd(), args.git, process.env.TMPDIR, args.metadata, args.base) }));
 	} else if (name === "acp-skills") {
 		console.log(JSON.stringify(discoverSkills(process.cwd(), "project")));
 	} else if (name === "acp-skill") {

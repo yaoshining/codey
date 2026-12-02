@@ -10,6 +10,16 @@ const protectedPart = /^(?:\.git(?:-credentials)?|\.env(?:\..*|rc)?|\.ssh|\.aws|
 const privateKey = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 const oid = /^[0-9a-f]{40}$/;
 export const unsupportedReviewCheckout = "Review requires a local Git checkout or a registered linked worktree.";
+export const invalidReviewBranch = "Use /review [local-branch] with a local branch name.";
+export const missingReviewBranch = "The requested local base branch does not exist.";
+export const missingReviewAncestor = "Could not find a local merge base. The commit history may be incomplete or unrelated.";
+
+export function isLocalReviewBranch(value) {
+	return typeof value === "string" && value.length <= 255 && /^[A-Za-z0-9._/-]+$/.test(value) &&
+		value !== "HEAD" && !value.startsWith("-") && !value.startsWith("refs/") &&
+		!value.includes("..") && !value.endsWith(".") &&
+		value.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"));
+}
 
 function boundedFile(root, path, max, { optional = false, hardLinks = false, copyTo } = {}) {
 	const parts = path.split("/");
@@ -110,7 +120,9 @@ export function reviewGitDirectories(workspace, expected) {
 	return { indexDir, commonDir };
 }
 
-export function collectSandboxReview(workspace, git, tempRoot, expected) {
+export function collectSandboxReview(workspace, git, tempRoot, expected, base) {
+	const committed = base !== undefined;
+	if (committed && !isLocalReviewBranch(base)) throw new Error(invalidReviewBranch);
 	const { indexDir, commonDir } = reviewGitDirectories(workspace, expected);
 	if (!lstatSync(join(commonDir, "objects"), { throwIfNoEntry: false })?.isDirectory()) {
 		throw new Error("Review requires a local Git object database.");
@@ -130,66 +142,86 @@ export function collectSandboxReview(workspace, git, tempRoot, expected) {
 		if (!oid.test(head) && (!branch || branch.split("/").some((part) => !part || part.startsWith(".")))) {
 			throw new Error("Review requires a standard local SHA-1 Git checkout.");
 		}
-		writeFileSync(join(shadow, "HEAD"), `${head}\n`);
-		if (branch) {
-			const loose = boundedFile(commonDir, branch, 4096, { optional: true, hardLinks: true });
+		function branchCommit(ref) {
+			const loose = boundedFile(commonDir, ref, 4096, { optional: true, hardLinks: true });
 			const packed = loose ? undefined : boundedFile(commonDir, "packed-refs", 1024 * 1024, { optional: true, hardLinks: true });
 			const commit = loose ? decode.decode(loose).trimEnd() : packed && decode.decode(packed).split("\n")
-				.find((line) => line.endsWith(` ${branch}`))?.split(" ")[0];
-			if (commit !== undefined) {
-				if (!oid.test(commit)) throw new Error("Review could not resolve a local SHA-1 HEAD.");
+				.find((line) => line.endsWith(` ${ref}`))?.split(" ")[0];
+			if (commit !== undefined && !oid.test(commit)) throw new Error("Review could not resolve a local SHA-1 branch.");
+			return commit;
+		}
+		const headCommit = branch ? branchCommit(branch) : head;
+		if (committed && !headCommit) throw new Error(missingReviewAncestor);
+		writeFileSync(join(shadow, "HEAD"), `${committed ? headCommit : head}\n`);
+		if (!committed) {
+			if (branch && headCommit) {
 				const ref = join(shadow, branch);
 				mkdirSync(dirname(ref), { recursive: true });
-				writeFileSync(ref, `${commit}\n`);
+				writeFileSync(ref, `${headCommit}\n`);
 			}
-		}
-		const exclude = boundedFile(commonDir, "info/exclude", limit, { optional: true });
-		if (exclude) {
-			mkdirSync(join(shadow, "info"));
-			writeFileSync(join(shadow, "info/exclude"), exclude);
+			const exclude = boundedFile(commonDir, "info/exclude", limit, { optional: true });
+			if (exclude) {
+				mkdirSync(join(shadow, "info"));
+				writeFileSync(join(shadow, "info/exclude"), exclude);
+			}
 		}
 		const env = {
 			HOME: process.env.HOME, TMPDIR: temp, PATH: "/usr/bin:/bin", LANG: "C",
 			GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0",
-			GIT_INDEX_FILE: join(indexDir === commonDir ? indexDir : shadow, "index"), GIT_OBJECT_DIRECTORY: join(commonDir, "objects"), GIT_ATTR_NOSYSTEM: "1",
+			GIT_INDEX_FILE: join(!committed && indexDir === commonDir ? indexDir : shadow, "index"),
+			GIT_OBJECT_DIRECTORY: join(commonDir, "objects"), GIT_ATTR_NOSYSTEM: "1",
 			GIT_NO_REPLACE_OBJECTS: "1",
 		};
 		const deadline = Date.now() + 15_000;
-		function run(args, { diff = false, maxBuffer = limit } = {}) {
+		function run(args, { diff = false, mergeBase = false, maxBuffer = limit } = {}) {
 			const timeout = deadline - Date.now();
 			if (timeout <= 0) throw new Error("Git took too long to collect the review.");
+			const cwd = committed || diff ? temp : workspace;
 			const result = spawnSync(git, [
-				"--no-pager", "--no-optional-locks", `--git-dir=${shadow}`, `--work-tree=${diff ? temp : workspace}`,
+				"--no-pager", "--no-optional-locks", `--git-dir=${shadow}`, `--work-tree=${cwd}`,
 				"-c", "core.fsmonitor=false", "-c", "protocol.allow=never", ...args,
-			], { cwd: diff ? temp : workspace, env, timeout, maxBuffer, stdio: ["ignore", "pipe", "pipe"] });
+			], { cwd, env, timeout, maxBuffer, stdio: ["ignore", "pipe", "pipe"] });
 			if (result.error?.code === "ENOBUFS") throw new Error("The review exceeds its 64 KiB size limit.");
+			if (mergeBase && !result.error && result.status === 1 && !result.stderr?.length) throw new Error(missingReviewAncestor);
 			if (result.error || result.stderr?.length || (result.status !== 0 && !(diff && result.status === 1))) {
 				throw new Error("Git could not collect changes within the review boundary.");
 			}
 			return result.stdout;
 		}
-		// Check the index itself before Git parses it. Git never reads the user's local config.
-		const indexLimit = 32 * 1024 * 1024;
-		if (indexDir === commonDir) {
-			const index = lstatSync(join(indexDir, "index"), { throwIfNoEntry: false });
-			if (index && (!index.isFile() || index.nlink !== 1 || index.size > indexLimit)) {
-				throw new Error("Review requires a regular Git index no larger than 32 MiB.");
-			}
-		} else {
-			// Bind Git to the checked index bytes even if another process replaces the registration's index.
-			boundedFile(indexDir, "index", indexLimit, { copyTo: env.GIT_INDEX_FILE });
-		}
 		const raw = ["--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", "--"];
-		const staged = rawChanges(decode.decode(run(["diff", "--cached", "--ignore-submodules=dirty", ...raw])), "Staged changes");
-		// Refuse protected staged entries before inspecting the live worktree.
-		validatePaths(staged);
-		const unstaged = rawChanges(decode.decode(run(["diff-files", "--ignore-submodules=all", ...raw])), "Unstaged changes");
-		const untracked = decode.decode(run(["ls-files", "-z", "--others", "--exclude-standard", "--"])).split("\0").filter(Boolean)
-			.map((path) => ({ kind: "Untracked file", path, afterMode: "100644" }));
-		const changes = [...staged, ...unstaged, ...untracked];
+		function currentChanges() {
+			// Check the index itself before Git parses it. Git never reads the user's local config.
+			const indexLimit = 32 * 1024 * 1024;
+			if (indexDir === commonDir) {
+				const index = lstatSync(join(indexDir, "index"), { throwIfNoEntry: false });
+				if (index && (!index.isFile() || index.nlink !== 1 || index.size > indexLimit)) {
+					throw new Error("Review requires a regular Git index no larger than 32 MiB.");
+				}
+			} else {
+				// Bind Git to the checked index bytes even if another process replaces the registration's index.
+				boundedFile(indexDir, "index", indexLimit, { copyTo: env.GIT_INDEX_FILE });
+			}
+			const staged = rawChanges(decode.decode(run(["diff", "--cached", "--ignore-submodules=dirty", ...raw])), "Staged changes");
+			// Refuse protected staged entries before inspecting the live worktree.
+			validatePaths(staged);
+			const unstaged = rawChanges(decode.decode(run(["diff-files", "--ignore-submodules=all", ...raw])), "Unstaged changes");
+			const untracked = decode.decode(run(["ls-files", "-z", "--others", "--exclude-standard", "--"])).split("\0").filter(Boolean)
+				.map((path) => ({ kind: "Untracked file", path, afterMode: "100644" }));
+			return [...staged, ...unstaged, ...untracked];
+		}
+
+		function committedChanges() {
+			const ref = `refs/heads/${base}`;
+			const baseCommit = ref === branch ? headCommit : branchCommit(ref);
+			if (!baseCommit) throw new Error(missingReviewBranch);
+			const ancestor = decode.decode(run(["merge-base", baseCommit, headCommit], { mergeBase: true })).trim();
+			if (!oid.test(ancestor)) throw new Error(missingReviewAncestor);
+			const output = run(["diff-tree", "-r", "--no-commit-id", "--ignore-submodules=all", ancestor, headCommit, ...raw]);
+			return rawChanges(decode.decode(output), "Committed changes since merge base");
+		}
+		const changes = committed ? committedChanges() : currentChanges();
 		if (changes.length > 100) throw new Error("More than 100 changes. Review a smaller set of files.");
-		validatePaths(unstaged);
-		validatePaths(untracked);
+		validatePaths(changes);
 
 		function blob(hash, mode) {
 			if (!hash || mode === "000000") return;
@@ -200,7 +232,7 @@ export function collectSandboxReview(workspace, git, tempRoot, expected) {
 		let size = 0;
 		for (const { kind, path, before, after, beforeMode, afterMode } of changes) {
 			const oldText = blob(before, beforeMode);
-			const newText = kind === "Staged changes" ? blob(after, afterMode)
+			const newText = committed || kind === "Staged changes" ? blob(after, afterMode)
 				: afterMode === "000000" ? undefined : textBlob(boundedFile(workspace, path, limit));
 			const newMode = afterMode === "000000" ? undefined : afterMode;
 			const oldMode = beforeMode === "000000" ? undefined : beforeMode;

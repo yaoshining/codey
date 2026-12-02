@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendReviewDelta, reviewReportEvents, streamCurrentReview } from "../sandbox/macos/review.mjs";
+import { appendReviewDelta, parseSandboxReview, reviewReportEvents, streamReview } from "../sandbox/macos/review.mjs";
 
 const text = "A reviewed change.";
 const usage = { input: 40, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 45,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const result = { role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture",
 	stopReason: "stop", timestamp: 1, usage };
+
+test("Sandbox review matches only the dedicated slash command and one local branch", () => {
+	assert.deepEqual(parseSandboxReview(" /review "), { base: undefined });
+	assert.deepEqual(parseSandboxReview("/review\tfeature/task "), { base: "feature/task" });
+	assert.equal(parseSandboxReview("/review-other main"), undefined);
+	for (const message of ["/review main other", "/review\nmain", "/review HEAD", "/review main^", "/review --help"]) {
+		assert.throws(() => parseSandboxReview(message), /with a local branch name/);
+	}
+});
 
 for (const kind of ["delta-only", "final-only"]) {
 	test(`Review report has the same text and usage for a ${kind} model`, async () => {
@@ -21,7 +30,7 @@ for (const kind of ["delta-only", "final-only"]) {
 					: [] };
 			},
 		};
-		const reviewed = await streamCurrentReview({
+		const reviewed = await streamReview({
 			sandbox: { review: async () => ({ patches: ["fixture diff"] }) },
 			runtime: { stream(_model, context) { assert.deepEqual(context.tools, []); return response; } },
 			model: { id: "fixture" },
