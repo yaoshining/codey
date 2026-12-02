@@ -2,23 +2,23 @@
 import { stripVTControlCharacters } from "node:util";
 import { reviewSystemPrompt } from "../../review-prompt.mjs";
 import { invalidReviewBranch, isLocalReviewBranch } from "./review-git.mjs";
+import { isCommitReviewArg, parseReviewArgs } from "../../review-target.mjs";
+export { reviewScope } from "../../review-target.mjs";
 
 /** Match the review command and validate its optional local branch. */
-export function parseSandboxReview(message) {
+export function parseSandboxReview(message, options) {
 	const text = message.trim();
 	if (!/^\/review(?:\s|$)/.test(text)) return;
-	const match = /^\/review(?:[ \t]+(\S+))?$/.exec(text);
-	if (!match || (match[1] !== undefined && !isLocalReviewBranch(match[1]))) throw new Error(invalidReviewBranch);
+	const args = text.slice("/review".length);
+	if (isCommitReviewArg(args.trimStart())) return parseReviewArgs(args, options);
+	const match = /^\/review(?:[ \t]+([^\s]+))?$/.exec(text);
+	if (!match || (match[1] && !isLocalReviewBranch(match[1]))) throw new Error(invalidReviewBranch);
 	return { base: match[1] };
 }
 
-export function reviewScope(base) {
-	return base ? `commits since merge base with ${base}` : "current changes";
-}
-
 /** Stream a bounded review without sending session history or tools to the model. */
-export async function streamReview({ sandbox, runtime, model, signal, base, onDelta }) {
-	const { patches } = await sandbox.review(signal, base);
+export async function streamReview({ sandbox, runtime, model, signal, base, commit, onDelta }) {
+	const { patches } = await sandbox.review(signal, base, commit);
 	signal.throwIfAborted();
 	if (!patches.length) return { notice: "No changes to review." };
 	if (!model) throw new Error("No models available. Configure login in ordinary Codey and restart the sandbox.");

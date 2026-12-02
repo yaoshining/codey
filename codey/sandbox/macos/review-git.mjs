@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { TextDecoder } from "node:util";
+import { emptyReviewTree, missingReviewCommit, reviewCommitParent, validateReviewCommitSha } from "../../review-target.mjs";
 
 const limit = 64 * 1024;
 const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -120,9 +121,10 @@ export function reviewGitDirectories(workspace, expected) {
 	return { indexDir, commonDir };
 }
 
-export function collectSandboxReview(workspace, git, tempRoot, expected, base) {
-	const committed = base !== undefined;
-	if (committed && !isLocalReviewBranch(base)) throw new Error(invalidReviewBranch);
+export function collectSandboxReview(workspace, git, tempRoot, expected, base, commit) {
+	const committed = base !== undefined || commit !== undefined;
+	if (commit !== undefined) validateReviewCommitSha(commit);
+	if (base !== undefined && (commit !== undefined || !isLocalReviewBranch(base))) throw new Error(invalidReviewBranch);
 	const { indexDir, commonDir } = reviewGitDirectories(workspace, expected);
 	if (!lstatSync(join(commonDir, "objects"), { throwIfNoEntry: false })?.isDirectory()) {
 		throw new Error("Review requires a local Git object database.");
@@ -137,7 +139,7 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base) {
 	try {
 		mkdirSync(join(shadow, "refs", "heads"), { recursive: true });
 		mkdirSync(join(shadow, "objects"));
-		const head = decode.decode(boundedFile(indexDir, "HEAD", 4096)).trimEnd();
+		const head = commit ?? decode.decode(boundedFile(indexDir, "HEAD", 4096)).trimEnd();
 		const branch = /^ref: (refs\/heads\/[A-Za-z0-9._/-]+)$/.exec(head)?.[1];
 		if (!oid.test(head) && (!branch || branch.split("/").some((part) => !part || part.startsWith(".")))) {
 			throw new Error("Review requires a standard local SHA-1 Git checkout.");
@@ -173,7 +175,7 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base) {
 			GIT_NO_REPLACE_OBJECTS: "1",
 		};
 		const deadline = Date.now() + 15_000;
-		function run(args, { diff = false, mergeBase = false, maxBuffer = limit } = {}) {
+		function run(args, { diff = false, mergeBase = false, missingObject = false, maxBuffer = limit } = {}) {
 			const timeout = deadline - Date.now();
 			if (timeout <= 0) throw new Error("Git took too long to collect the review.");
 			const cwd = committed || diff ? temp : workspace;
@@ -181,6 +183,7 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base) {
 				"--no-pager", "--no-optional-locks", `--git-dir=${shadow}`, `--work-tree=${cwd}`,
 				"-c", "core.fsmonitor=false", "-c", "protocol.allow=never", ...args,
 			], { cwd, env, timeout, maxBuffer, stdio: ["ignore", "pipe", "pipe"] });
+			if (missingObject && !result.error && result.status === 128) return Buffer.alloc(0);
 			if (result.error?.code === "ENOBUFS") throw new Error("The review exceeds its 64 KiB size limit.");
 			if (mergeBase && !result.error && result.status === 1 && !result.stderr?.length) throw new Error(missingReviewAncestor);
 			if (result.error || result.stderr?.length || (result.status !== 0 && !(diff && result.status === 1))) {
@@ -219,7 +222,16 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base) {
 			const output = run(["diff-tree", "-r", "--no-commit-id", "--ignore-submodules=all", ancestor, headCommit, ...raw]);
 			return rawChanges(decode.decode(output), "Committed changes since merge base");
 		}
-		const changes = committed ? committedChanges() : currentChanges();
+		function singleCommitChanges() {
+			const type = decode.decode(run(["cat-file", "-t", commit], { missingObject: true })).trim();
+			if (type !== "commit") throw new Error(missingReviewCommit);
+			const parent = reviewCommitParent(decode.decode(run(["cat-file", "commit", commit])));
+			const before = parent ? `${parent}^{tree}` : emptyReviewTree;
+			const after = `${commit}^{tree}`;
+			const output = run(["diff-tree", "-r", "--no-commit-id", "--ignore-submodules=all", before, after, ...raw]);
+			return rawChanges(decode.decode(output), "Changes introduced by commit");
+		}
+		const changes = commit !== undefined ? singleCommitChanges() : committed ? committedChanges() : currentChanges();
 		if (changes.length > 100) throw new Error("More than 100 changes. Review a smaller set of files.");
 		validatePaths(changes);
 

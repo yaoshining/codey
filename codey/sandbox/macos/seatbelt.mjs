@@ -124,7 +124,7 @@ export async function openSeatbelt(workspace, hostHome, signal, { permissionCeil
 		workspace, node, params, env, policy: readOnlyProfile, name, args, signal,
 	});
 	let reviewPolicy;
-	async function review(signal, base) {
+	async function review(signal, base, commit) {
 		signal.throwIfAborted();
 		const metadata = reviewGitDirectories(workspace);
 		if (!reviewPolicy) {
@@ -145,7 +145,7 @@ export async function openSeatbelt(workspace, hostHome, signal, { permissionCeil
 					REVIEW_GIT_POINTER: gitFile, REVIEW_INDEX_DIR: metadata.indexDir, REVIEW_COMMON_DIR: metadata.commonDir,
 				},
 				env: { ...env, HOME: home, TMPDIR: reviewScratch },
-				policy: reviewPolicy.path, name: "review", args: { git: reviewPolicy.git, metadata, base }, signal,
+				policy: reviewPolicy.path, name: "review", args: { git: reviewPolicy.git, metadata, base, commit }, signal,
 			});
 		} finally {
 			rmSync(reviewScratch, { recursive: true, force: true });
