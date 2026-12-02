@@ -222,7 +222,7 @@ async function launch() {
 		}
 		const { managedProviders } = host;
 		if (metadataOnly) return { runtime, model, defaultThinkingLevel, managedProviders };
-		const newSession = async (cwd, sandbox, sessionManager, currentModel, extras = [], presentQuestion, codexSpeed) => {
+		const newSession = async (cwd, sandbox, sessionManager, currentModel, extras = [], presentQuestion, codexSpeed, canPresentQuestion = () => Boolean(presentQuestion)) => {
 			const settingsManager = SettingsManager.inMemory({
 				defaultProvider, defaultModel, defaultThinkingLevel, blockImages: true,
 				...((rpc || acp) ? { compaction: { enabled: false }, retry: { enabled: false } } : {}),
@@ -238,7 +238,7 @@ async function launch() {
 			if (nativeAuto && !values["no-tools"]) customTools.push(taskListTool);
 			const tools = customTools.map(({ name }) => name);
 			if (!values["no-tools"]) tools.push(askUserTool.name);
-			const extensions = await sandboxQuestionExtensions(cwd, !values["no-tools"], presentQuestion, () => Boolean(presentQuestion), codexSpeed);
+			const extensions = await sandboxQuestionExtensions(cwd, !values["no-tools"], presentQuestion, canPresentQuestion, codexSpeed);
 			return createAgentSession({
 				cwd, agentDir: host.agentDir, modelRuntime: runtime, model: currentModel || undefined,
 				settingsManager, resourceLoader: sandboxResources(extensions), sessionManager,
@@ -274,8 +274,8 @@ async function launch() {
 			return await runSandboxRpc({
 				workspace, home, runtime, launchPath: values.session, ephemeral: values["no-session"], model, wireWrite, sandbox: initial,
 				nativeAuto: nativeAuto ? { toolsEnabled: !values["no-tools"] } : undefined,
-				createSession: (manager, currentModel, codexSpeed) =>
-					newSession(workspace, initial, manager, currentModel, [], undefined, codexSpeed),
+				createSession: (manager, currentModel, codexSpeed, questionUI) =>
+					newSession(workspace, initial, manager, currentModel, [], questionUI?.present, codexSpeed, questionUI?.enabled),
 			});
 		}
 		input = createInterface({ input: process.stdin, output: process.stdout, prompt: "codey-sandbox> " });

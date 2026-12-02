@@ -69,14 +69,18 @@ export function customQuestionAnswer(value) {
 }
 
 const nativeQuestionPrefix = "codey.ask_user.v1:";
-const questionTimeout = 120_000;
+export const questionTimeout = 120_000;
+
+export function nativeQuestionDialog(question) {
+	return { title: nativeQuestionPrefix + JSON.stringify(question), options: question.options.map(({ id }) => id) };
+}
 
 export const nativeQuestionUI = (ctx) =>
 	ctx.mode === "rpc" && process.env.CODEY_NATIVE_QUESTION_UI === "1";
 
 const hasQuestionUI = (ctx) => nativeQuestionUI(ctx) || (ctx.mode === "tui" && ctx.hasUI);
 
-function nativeAnswer(question, value) {
+export function nativeAnswer(question, value) {
 	if (typeof value !== "string" || value.length > 1500) return;
 	const answer = JSON.parse(value);
 	if (!object(answer) || Object.keys(answer).length !== 1) return;
@@ -95,11 +99,8 @@ export async function presentQuestion(question, ctx, signal) {
 	const options = { signal: signal ? AbortSignal.any([signal, deadline]) : deadline, blockedKind: "question" };
 	try {
 		if (nativeQuestionUI(ctx)) {
-			const value = await ctx.ui.select(
-				nativeQuestionPrefix + JSON.stringify(question),
-				question.options.map(({ id }) => id),
-				{ ...options, timeout: questionTimeout },
-			);
+			const { title, options: choices } = nativeQuestionDialog(question);
+			const value = await ctx.ui.select(title, choices, { ...options, timeout: questionTimeout });
 			const answer = options.signal.aborted ? undefined : nativeAnswer(question, value);
 			return answer ? { status: "answered", questionId: question.id, answer } : { status: "cancelled" };
 		}

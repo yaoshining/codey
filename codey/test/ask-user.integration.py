@@ -195,6 +195,77 @@ def run(binary):
                 client.send({"type": "extension_ui_response", "id": third, "value": '{"custom":"CSV please"}'})
                 finish(client, "CUSTOM_ANSWER_CONFIRMED", plan, "third")
                 assert len(Model.requests) == before + 5
+        if sys.platform == "darwin":
+            sandbox = [*flags, "--sandbox=workspace-write", "--mode", "rpc"]
+            native = [*sandbox, "--native-auto"]
+            with rpc(binary, sandbox, project, env) as regular:
+                assert "codeyQuestionVersion" not in regular.request("get_state")
+                regular.request("enable_codey_question_ui", version=1, succeeds=False)
+            with rpc(binary, [*native, "--no-tools"], project, env) as discovery:
+                assert "codeyQuestionVersion" not in discovery.request("get_state")
+                discovery.request("enable_codey_question_ui", version=1, succeeds=False)
+
+            with rpc(binary, native, project, env) as client:
+                assert client.request("get_state")["codeyQuestionVersion"] == 1
+                client.request("enable_codey_question_ui", version=2, succeeds=False)
+                client.request("prompt", message="/plan option fixture", succeeds=False)
+                client.request("prompt", message="legacy fixture")
+                client.until(lambda frame: frame.get("assistantMessageEvent", {}).get("type") == "text_delta" and
+                             "Reply with a choice" in str(frame))
+                client.until(lambda frame: frame.get("type") == "agent_settled")
+                assert not any(frame.get("method") == "select" for frame in client.seen)
+                assert client.request("enable_codey_question_ui", version=1) == {"version": 1}
+
+                before = len(Model.requests)
+                first = start(client, "option fixture", "auto-option")
+                assert len(Model.requests) == before + 1
+                assert {tool["function"]["name"] for tool in Model.requests[-1]["tools"]} == {
+                    "read", "write", "edit", "ls", "bash", "ask_user", "update_plan",
+                }
+                client.request("new_session", succeeds=False)
+                client.send({"type": "extension_ui_response", "id": first, "value": '{"optionId":"markdown"}'})
+                client.send({"type": "extension_ui_response", "id": first, "value": '{"custom":"should be ignored"}'})
+                finish(client, "OPTION_ANSWER_CONFIRMED", False, "auto-option")
+                assert len(Model.requests) == before + 2
+
+                second = start(client, "cancel fixture", "auto-cancel")
+                assert second != first
+                client.send({"type": "extension_ui_response", "id": second, "cancelled": True})
+                client.until(lambda frame: frame.get("type") == "agent_settled")
+                assert len(Model.requests) == before + 3
+
+                third = start(client, "custom fixture", "auto-custom")
+                assert third not in (first, second)
+                client.send({"type": "extension_ui_response", "id": second, "value": '{"optionId":"markdown"}'})
+                client.send({"type": "extension_ui_response", "id": third, "confirmed": True})
+                assert client.request("get_state")["isStreaming"]
+                assert len(Model.requests) == before + 4
+                client.send({"type": "extension_ui_response", "id": third, "value": '{"custom":"CSV please"}'})
+                finish(client, "CUSTOM_ANSWER_CONFIRMED", False, "auto-custom")
+                assert len(Model.requests) == before + 5
+
+                aborted = start(client, "abort fixture", "auto-abort")
+                client.request("abort")
+                assert not client.request("get_state")["isStreaming"]
+                client.send({"type": "extension_ui_response", "id": aborted, "value": '{"optionId":"markdown"}'})
+                assert len(Model.requests) == before + 6
+                mark = len(client.seen)
+                client.request("prompt", message="mixed fixture")
+                client.until(lambda frame: frame.get("type") == "agent_settled")
+                assert any("No action was taken." in str(frame) for frame in client.seen[mark:])
+                assert not any(frame.get("method") == "select" for frame in client.seen[mark:])
+                assert len(Model.requests) == before + 7
+                stale = start(client, "disconnect fixture", "auto-disconnect")
+
+            with rpc(binary, native, project, env) as reopened:
+                assert reopened.request("enable_codey_question_ui", version=1) == {"version": 1}
+                current = start(reopened, "option fixture", "auto-reopen")
+                assert current != stale
+                reopened.send({"type": "extension_ui_response", "id": stale, "value": '{"custom":"should be ignored"}'})
+                reopened.send({"type": "extension_ui_response", "id": current, "value": '{"optionId":"markdown"}'})
+                finish(reopened, "OPTION_ANSWER_CONFIRMED", False, "auto-reopen")
+                assert len(Model.requests) == before + 10
+            print("PASS: native Auto question negotiation, answers, cancellation, late replies, and frozen Plan boundary.")
         assert not list(project.iterdir())
 
     print("PASS: terminal and Plan questions, confirmed choices and custom answers, cancellation, batch and validation guards, print and RPC text fallback, and native RPC questions in chat and Plan.")
