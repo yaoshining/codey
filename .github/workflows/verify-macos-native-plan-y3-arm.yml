@@ -1,0 +1,43 @@
+name: Verify Codey native Auto with pinned Y3 on Apple Silicon
+on:
+  push:
+    branches: [verify/macos-native-plan-y3-arm]
+    paths: [.github/workflows/verify-macos-native-plan-y3-arm.yml]
+permissions:
+  contents: read
+jobs:
+  y3-adapter:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      REVISION: a9c4caf61bed5fd8f24d46d4be8573cc1da2df4d
+      Y3_REVISION: 5b71a1028ec23a05d6473c444df53ebe4cf2425f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a9c4caf61bed5fd8f24d46d4be8573cc1da2df4d
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Install exact Codey and stock Pi
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          env -u SHELL HOME="$RUNNER_TEMP/install-home" CODEY_INSTALL_DIR="$RUNNER_TEMP/codey-installed" CODEY_BIN_DIR="$RUNNER_TEMP/codey-bin" bash ./codey/install.sh "$REVISION"
+          test "$(git -C "$RUNNER_TEMP/codey-installed/$REVISION" rev-parse HEAD)" = "$REVISION"
+          npm install --prefix "$RUNNER_TEMP/stock-pi" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.7.0
+      - name: Check out and install the pinned Y3 adapter fixture
+        run: |
+          git init -q "$RUNNER_TEMP/y3"
+          cd "$RUNNER_TEMP/y3"
+          git fetch --no-tags --depth 1 https://github.com/yaoshining/y3code.git "$Y3_REVISION"
+          git -c submodule.recurse=false checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$Y3_REVISION"
+          CI=true npx --yes --package=pnpm@12.14.0 pnpm --filter '@t3tools/provider-pi...' install --ignore-scripts --frozen-lockfile
+      - name: Exercise the unmodified Y3 adapter with questions and cold resume
+        run: |
+          cd "$RUNNER_TEMP/y3"
+          time "$RUNNER_TEMP/codey-bin/codey" --version
+          time "$RUNNER_TEMP/codey-bin/codey" --pi-version
+          node packages/provider-pi/scripts/codey-auto.integration.ts "$RUNNER_TEMP/codey-bin/codey" "$RUNNER_TEMP/stock-pi/node_modules/.bin/pi" --questions
