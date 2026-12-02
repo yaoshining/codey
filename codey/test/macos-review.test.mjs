@@ -74,9 +74,11 @@ test("review uses the linked checkout's HEAD and index with the common object st
 	writeFileSync(join(repo, "tracked"), "base\n");
 	git(repo, "add", "tracked");
 	git(repo, "commit", "-qm", "initial");
+	const initial = git(repo, "rev-parse", "HEAD");
 	git(repo, "worktree", "add", "-qb", "task", linked);
 	writeFileSync(join(linked, "tracked"), "linked-head\n");
 	git(linked, "commit", "-qam", "linked");
+	const selected = git(linked, "rev-parse", "HEAD");
 	writeFileSync(join(repo, "base-commit"), "base-committed\n");
 	git(repo, "add", "base-commit");
 	git(repo, "commit", "-qm", "base divergence");
@@ -113,6 +115,16 @@ test("review uses the linked checkout's HEAD and index with the common object st
 	const fromPrimary = collectSandboxReview(repo, "/usr/bin/git", scratch, undefined, "task");
 	assert.equal(fromPrimary.length, 1);
 	assert.match(fromPrimary[0].patch, /\+base-committed/);
+	const reviewCommit = (commit) => collectSandboxReview(linked, "/usr/bin/git", scratch, metadata, undefined, commit);
+	assert.deepEqual(reviewCommit(selected), [{ ...committed[0], kind: "Changes introduced by commit" }]);
+	const rootPatch = reviewCommit(initial);
+	assert.equal(rootPatch.length, 1);
+	assert.match(rootPatch[0].patch, /--- \/dev\/null[\s\S]*\+base/);
+	assert.doesNotMatch(rootPatch[0].patch, /linked-head|staged|untracked/);
+	const merge = git(repo, "commit-tree", "HEAD^{tree}", "-p", selected, "-p", "HEAD", "-m", "test merge");
+	assert.throws(() => reviewCommit(merge), /merge commit is not supported/);
+	assert.throws(() => reviewCommit("0".repeat(40)), /not a local Git commit/);
+	assert.throws(() => reviewCommit(selected.slice(0, 12)), /full 40-character/);
 	assert.deepEqual(review("task"), []);
 	for (const name of ["HEAD", "--all", "../main", "refs/heads/main", "main~1", "main task"]) {
 		assert.throws(() => review(name), /with a local branch name/);

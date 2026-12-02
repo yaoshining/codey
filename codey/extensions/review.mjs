@@ -6,6 +6,7 @@ import { promisify, stripVTControlCharacters } from "node:util";
 import { getKeybindings, Text } from "@earendil-works/pi-tui";
 import { styleReviewMarker } from "../branding.mjs";
 import { reviewSystemPrompt } from "../review-prompt.mjs";
+import { emptyReviewTree, missingReviewCommit, parseReviewArgs, reviewScope, reviewCommitParent } from "../review-target.mjs";
 
 const exec = promisify(execFile);
 const reviewEntry = "codey-review";
@@ -19,7 +20,7 @@ const diffOptions = [
 	"--no-relative",
 ];
 
-async function collectDiff(cwd, base, signal) {
+export async function collectDiff(cwd, { base, commit }, signal) {
 	const settings = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"];
 	const env = { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" };
 	const deadline = Date.now() + 15_000;
@@ -45,6 +46,20 @@ async function collectDiff(cwd, base, signal) {
 			}
 			throw new Error(error.stderr?.trim() || error.message);
 		}
+	}
+
+	if (commit) {
+		const gitDir = (await git(["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
+		settings.push("--no-replace-objects", `--git-dir=${gitDir}`, "--bare");
+		env.GIT_ATTR_SOURCE = commit;
+		env.GIT_ALLOW_PROTOCOL = "";
+		const type = (await git(["cat-file", "-t", commit], 128, gitDir)).trim();
+		if (type !== "commit") throw new Error(missingReviewCommit);
+		const parent = reviewCommitParent(await git(["cat-file", "commit", commit], undefined, gitDir));
+		const before = parent ? `${parent}^{tree}` : emptyReviewTree;
+		const after = `${commit}^{tree}`;
+		const patch = await git(["diff-tree", "--no-commit-id", "-r", "-p", ...diffOptions, before, after, "--"], undefined, gitDir);
+		return { patches: patch ? [{ kind: "Changes introduced by commit", patch }] : [], skipped: 0 };
 	}
 
 	if (base) {
@@ -132,16 +147,22 @@ export default function review(pi) {
 		return { action: "handled" };
 	});
 	pi.registerCommand("review", {
-		description: "Review uncommitted changes, or changes since a base branch, without tools",
+		description: "Review current changes, a base branch, or --commit <full-sha> in the terminal",
 		handler: async (args, ctx) => {
 			if (reviewController || !ctx.isIdle() || ctx.hasPendingMessages()) {
 				ctx.ui.notify("Wait for the current operation before starting a review.", "warning");
 				return;
 			}
+			let target;
+			try {
+				target = parseReviewArgs(args, { allowCommit: ctx.mode === "tui" });
+			} catch (error) {
+				ctx.ui.notify(error.message, "warning");
+				return;
+			}
 			const controller = new AbortController();
 			reviewController = controller;
-			const base = args.trim();
-			const scope = base ? `commits since merge base with ${base}` : "current changes";
+			const scope = reviewScope(target.base, target.commit);
 			function publish(phase, text) {
 				const message = stripVTControlCharacters(text);
 				// T3's Pi RPC adapter displays notify events.
@@ -161,8 +182,7 @@ export default function review(pi) {
 					});
 					ctx.ui.setStatus(reviewEntry, interrupt ? `Reviewing (${interrupt} to cancel)` : "Reviewing");
 				}
-				if (base && !/^[^\s]+$/.test(base)) throw new Error("Usage: /review [base-branch]");
-				const { patches, skipped } = await collectDiff(ctx.cwd, base, controller.signal);
+				const { patches, skipped } = await collectDiff(ctx.cwd, target, controller.signal);
 				const scopeNote = skipped ? `\nSkipped ${skipped} non-regular untracked file(s).` : "";
 				if (!patches.length) {
 					publish("report", `No changes to review.${scopeNote}`);

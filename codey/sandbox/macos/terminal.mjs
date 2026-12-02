@@ -36,7 +36,7 @@ const help = `Usage: codey --sandbox workspace-write [--workspace <directory>] [
 Open an interactive macOS session using the current files. Shell and file tools
 run offline in Seatbelt. A model can request one HTTPS read for your approval.
 Model requests run on the host.
-Supported terminal commands: /review [local-branch], /worktree, /help, /quit, !command, !!command.`;
+Supported terminal commands: /review [local-branch], /review --commit <full-sha>, /worktree, /help, /quit, !command, !!command.`;
 const loginGuidance = "Exit with /quit, run regular codey and use /login there, then reopen this sandbox.";
 const noModel = `No models available. ${loginGuidance}`;
 
@@ -313,13 +313,13 @@ async function launch() {
 	}
 }
 
-async function reviewChanges(sandbox, runtime, model, signal, base) {
-	console.log(styleReviewMarker(`>> Code review started: ${reviewScope(base)} <<`));
+async function reviewChanges(sandbox, runtime, model, signal, base, commit) {
+	console.log(styleReviewMarker(`>> Code review started: ${reviewScope(base, commit)} <<`));
 	try {
 		let wroteText = false;
 		let notice;
 		try {
-			({ notice } = await streamReview({ sandbox, runtime, model, signal, base, onDelta(value) {
+			({ notice } = await streamReview({ sandbox, runtime, model, signal, base, commit, onDelta(value) {
 				const delta = display(value);
 				if (!delta) return false;
 				process.stdout.write(delta);
@@ -398,9 +398,9 @@ async function readCommands(state, home, runtime, model, input, createSession) {
 			if (text === "/quit") break;
 			active = new AbortController();
 			try {
-				const review = parseSandboxReview(text);
+				const review = parseSandboxReview(text, { allowCommit: true });
 				if (text === "/help") console.log(help);
-				else if (review) await reviewChanges(state.sandbox, runtime, model, active.signal, review.base);
+				else if (review) await reviewChanges(state.sandbox, runtime, model, active.signal, review.base, review.commit);
 				else if (text === "/worktree") {
 					const request = await worktreeMenu(input, root, home, state.workspace, active.signal);
 					if (request) {

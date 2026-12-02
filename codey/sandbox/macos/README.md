@@ -32,6 +32,8 @@ The worker uses a scratch Git directory without repository filters, hooks, exter
 
 Use `/review main` to review committed changes from the merge base of the local `main` branch and the selected checkout’s HEAD. The worker reads local refs and objects and ignores staged, unstaged and untracked changes. Supply a local branch name using ASCII letters, digits, dots, underscores, slashes or hyphens. Tags, remote-tracking refs and revision expressions are unavailable.
 
+Use `/review --commit <full-sha>` in the sandbox terminal to review one local non-merge commit against its parent. A root commit is compared with the empty tree. The review-only worker accepts a full 40-character SHA and does not read the workspace index or working files for this target. This target is not available through RPC or ACP.
+
 Native Auto RPC clients can submit `/review` after checking `get_state.codeyCurrentReviewVersion` or `/review <local-branch>` after checking `get_state.codeyBaseReviewVersion`. Results and notices stay in the client turn. Other slash commands, extensions, MCP, automatic package or project resource discovery and attachments are unavailable. Codey stops if the Seatbelt launcher or its startup check fails.
 
 Start from the source repository root and use `/worktree` to create a managed checkout from the current HEAD. You can copy the current in-memory conversation or start an empty one. The new checkout does not copy uncommitted files. Browse can switch to another managed checkout, copy its canonical path, or delete it if it is inactive and clean, including ignored and untracked files. Git branches are kept. A failed switch leaves the previous sandbox and conversation active.

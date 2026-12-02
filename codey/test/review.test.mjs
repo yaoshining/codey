@@ -8,6 +8,8 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { collectDiff } from "../extensions/review.mjs";
+
 const windows = process.platform === "win32";
 const checkout = fileURLToPath(new URL("../..", import.meta.url));
 const entry = realpathSync(process.env.CODEY_TEST_BIN ?? join(checkout, "codey/bin/codey"));
@@ -35,10 +37,13 @@ test("Codey RPC exposes /review and reviews only bounded Git input without tools
 	write(".gitignore", "ignored.txt\n");
 	git("add", ".");
 	git("commit", "-m", "baseline");
+	const initial = git("rev-parse", "HEAD").toString().trim();
 	git("switch", "-c", "topic");
 	write("committed.txt", "topic change\n");
 	git("add", "committed.txt");
 	git("commit", "-m", "topic change");
+	const target = git("rev-parse", "HEAD").toString().trim();
+	git("commit", "--allow-empty", "-m", "later commit");
 	git("switch", "main");
 	write("base-only.txt", "base branch only\n");
 	git("add", "base-only.txt");
@@ -57,6 +62,17 @@ test("Codey RPC exposes /review and reviews only bounded Git input without tools
 			path,
 			readFileSync(join(cwd, path)).toString("base64"),
 		]);
+
+	const beforeCommitReview = snapshot();
+	for (const [commit, expected, unexpected] of [[initial, "+original", "+topic change"], [target, "+topic change", "+original"]]) {
+		const { patches } = await collectDiff(cwd, { commit }, new AbortController().signal);
+		assert.equal(patches.length, 1);
+		assert.ok(patches[0].patch.includes(expected));
+		for (const unrelated of [unexpected, "staged change", "Repository text", "base branch only"]) {
+			assert.ok(!patches[0].patch.includes(unrelated));
+		}
+	}
+	assert.deepEqual(snapshot(), beforeCommitReview);
 
 	writeFileSync(
 		join(agent, "models.json"),
@@ -128,6 +144,8 @@ ModelRegistry.prototype.complete = async function (model, context, options) {
 		return output.join("\n");
 	};
 	assert.match(await rpc({ type: "get_commands" }), /"name":"review"/);
+	assert.match(await rpc({ type: "prompt", message: `/review --commit ${target}` }), /Commit review is available in the Codey terminal, not in RPC/);
+	assert.equal(existsSync(log), false);
 	assert.doesNotMatch(await rpc({ type: "get_commands" }, ["--no-extensions"]), /"name":"review"/);
 	const reviewNotifications = (output) => {
 		const events = output

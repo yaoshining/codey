@@ -17,6 +17,16 @@ test("Sandbox review matches only the dedicated slash command and one local bran
 	}
 });
 
+test("Commit review is opt-in and never falls back to a branch", () => {
+	const sha = "ABC123".repeat(6) + "ABCD";
+	const parse = (args) => parseSandboxReview(`/review ${args}`, { allowCommit: true });
+	assert.deepEqual(parse(`--commit ${sha}`), { commit: sha.toLowerCase() });
+	assert.throws(() => parseSandboxReview(`/review --commit ${sha}`), /not in RPC/);
+	for (const args of ["--commit", "--commit HEAD", "--commit abc", `--commit=${sha}`, `--commit ${sha} main`]) {
+		assert.throws(() => parse(args), /full 40-character/);
+	}
+});
+
 for (const kind of ["delta-only", "final-only"]) {
 	test(`Review report has the same text and usage for a ${kind} model`, async () => {
 		let fallback = "";
