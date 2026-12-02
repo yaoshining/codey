@@ -1,0 +1,47 @@
+name: Verify sandbox base-branch review on macOS
+on:
+  push:
+    branches: [verify/macos-review-local-base]
+    paths: [.github/workflows/verify-macos-review-local-base.yml]
+permissions:
+  contents: read
+jobs:
+  seatbelt:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      REVISION: 67de26f0cd4c015f9cc0aaff92e8bbf6bb8484da
+      EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 67de26f0cd4c015f9cc0aaff92e8bbf6bb8484da
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26.13.1
+      - name: Install the exact product commit in a temporary HOME
+        run: |
+          sw_vers
+          uname -m
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          env -u SHELL HOME="$RUNNER_TEMP/install-home" CODEY_INSTALL_DIR="$RUNNER_TEMP/codey-installed" CODEY_BIN_DIR="$RUNNER_TEMP/codey-bin" bash ./codey/install.sh "$REVISION"
+      - name: Compare ordinary Codey and the sandbox Git collector
+        run: |
+          CODEY_TEST_BIN="$RUNNER_TEMP/codey-bin/codey" node --test codey/test/review.test.mjs codey/test/macos-review.test.mjs codey/test/macos-review-report.test.mjs
+      - name: Run linked and primary checkout reviews under Seatbelt
+        run: |
+          python3 -m venv "$RUNNER_TEMP/review-venv"
+          "$RUNNER_TEMP/review-venv/bin/pip" install "pexpect==4.9.0" "ptyprocess==0.7.0"
+          "$RUNNER_TEMP/review-venv/bin/python" codey/sandbox/macos/linked-review.integration.py "$RUNNER_TEMP/codey-bin/codey"
+      - name: Confirm the current-review Auto boundary
+        run: python3 codey/sandbox/macos/native-auto.integration.py "$RUNNER_TEMP/codey-bin/codey"
