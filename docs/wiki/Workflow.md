@@ -24,6 +24,12 @@ Plan 的模型请求仅提供工作区目录浏览与小型文本文件读取。
 
 新版 Y3 Code 的原生 Codey 提供方也支持在聊天输入 `/plan` 或 `/plan <任务>`。提问和计划显示在当前会话。输入 `/plan execute` 并主动确认后，需要再发一条消息才开始执行。ACP、独立 Pi RPC、打印／JSON、macOS Seatbelt 终端和 Linux Docker 沙箱没有接入这个 Plan 入口。Plan 工具限制针对模型，进程内已安装的可信扩展仍由普通 Codey 加载。
 
+### macOS 沙箱终端的只读 Plan
+
+在 `codey --sandbox workspace-write` 中输入 `/plan` 或 `/plan <任务>`。提示符变为 `codey-plan>`。该模式使用 Seatbelt 只读工作区检查与结构化提问，模型回复显示在当前终端。手动 shell、联网审批、审查和工作树管理在此模式下不可用。
+
+Ctrl+C 中止当前规划请求，并保持只读状态。`/plan cancel` 丢弃计划并回到原来的沙箱执行模式。`/plan execute` 要求明确确认，确认后只恢复进入 Plan 前的权限，仍需另发一条执行消息。该终端的计划随会话退出而丢弃。
+
 ### 原生 Auto RPC 的只读 Plan
 
 用 `codey --sandbox=workspace-write --mode rpc --native-auto --native-auto-plan` 显式启用并开始一个新会话。客户端可从 `get_state` 读取 `codeyPlanVersion: 1` 和 `codeyPlanActive`。发送 `prompt`，内容为 `/plan` 或 `/plan <任务>`。规划期间只提供 Seatbelt 内的只读目录浏览、小型文本读取和提问。普通消息仍留在 Plan。客户端可按现有 v1 协议接收提问卡片，或在文字回退中回复。发送 `abort` 中断当前轮，或在空闲时用 `/plan cancel` 清除计划并保留只读状态。
