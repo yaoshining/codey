@@ -1,0 +1,38 @@
+name: Verify native Auto questions on macOS
+on:
+  push:
+    branches: [verify/macos-native-auto-questions]
+    paths: [.github/workflows/verify-macos-native-auto-questions.yml]
+permissions:
+  contents: read
+jobs:
+  seatbelt:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    env:
+      REVISION: 2f6959b7bf4ef5c8aab188c569f5861690151696
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2f6959b7bf4ef5c8aab188c569f5861690151696
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26.13.1
+      - name: Install the pinned Codey candidate
+        id: install
+        run: |
+          sw_vers
+          uname -m
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          env -u SHELL HOME="$RUNNER_TEMP/install-home" CODEY_INSTALL_DIR="$RUNNER_TEMP/codey-installed" CODEY_BIN_DIR="$RUNNER_TEMP/codey-bin" bash ./codey/install.sh "$REVISION"
+          test "$(git -C "$RUNNER_TEMP/codey-installed/$REVISION" rev-parse HEAD)" = "$REVISION"
+      - name: Exercise native Auto and ordinary RPC and Plan questions
+        run: |
+          python3 -m venv "$RUNNER_TEMP/question-venv"
+          "$RUNNER_TEMP/question-venv/bin/pip" install "pexpect==4.9.0" "ptyprocess==0.7.0"
+          "$RUNNER_TEMP/question-venv/bin/python" codey/test/ask-user.integration.py "$RUNNER_TEMP/codey-bin/codey"
+      - name: Verify Seatbelt boundaries and native Auto RPC operations
+        if: ${{ !cancelled() && steps.install.outcome != 'failure' }}
+        run: python3 codey/sandbox/macos/native-auto.integration.py "$RUNNER_TEMP/codey-bin/codey"
