@@ -196,7 +196,8 @@ def run(binary):
                 finish(client, "CUSTOM_ANSWER_CONFIRMED", plan, "third")
                 assert len(Model.requests) == before + 5
         if sys.platform == "darwin":
-            sandbox = [*flags, "--sandbox=workspace-write", "--mode", "rpc"]
+            # Sandbox RPC disables MCP itself and rejects the ordinary CLI flag.
+            sandbox = [*(flag for flag in flags if flag != "--no-mcp"), "--sandbox=workspace-write", "--mode", "rpc"]
             native = [*sandbox, "--native-auto"]
             with rpc(binary, sandbox, project, env) as regular:
                 assert "codeyQuestionVersion" not in regular.request("get_state")
