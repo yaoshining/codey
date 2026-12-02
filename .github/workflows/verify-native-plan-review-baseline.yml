@@ -1,0 +1,68 @@
+name: Compare native review on macOS
+on:
+  push:
+    branches: [verify/macos-native-plan-review-baseline]
+    paths: [.github/workflows/verify-native-plan-review-baseline.yml]
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    env:
+      CANDIDATE: 2f0d72de587a63dcd0b7987d1fe246888502226b
+      BASELINE: 66a2f25dccf1e630de54f9633ec5350a942fa2f7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2f0d72de587a63dcd0b7987d1fe246888502226b
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26.13.1
+      - name: Install exact Codey revisions
+        run: |
+          export npm_config_cache="$RUNNER_TEMP/plan-npm-cache"
+          for revision in "$BASELINE" "$CANDIDATE"; do
+            env -u SHELL HOME="$RUNNER_TEMP/compare-home" CODEY_INSTALL_DIR="$RUNNER_TEMP/installs" CODEY_BIN_DIR="$RUNNER_TEMP/bin-$revision" bash ./codey/install.sh "$revision"
+            test "$(git -C "$RUNNER_TEMP/installs/$revision" rev-parse HEAD)" = "$revision"
+          done
+      - name: Compare the Seatbelt review collector
+        run: |
+          export PARENT_PATH="$PATH"
+          for revision in "$BASELINE" "$CANDIDATE"; do
+            (
+              cd "$RUNNER_TEMP/installs/$revision"
+              node --import ./packages/coding-agent/src/experimental/source-resolver.ts --input-type=module <<'JS'
+              import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+              import { execFileSync } from "node:child_process";
+              import { join } from "node:path";
+              import { tmpdir } from "node:os";
+              import { openSeatbelt } from "./codey/sandbox/macos/seatbelt.mjs";
+              const tmp = mkdtempSync(join(tmpdir(), "codey-review-compare-"));
+              const workspace = join(realpathSync(tmp), "project");
+              const home = join(realpathSync(tmp), "home");
+              mkdirSync(workspace); mkdirSync(home);
+              const git = (args) => execFileSync("git", args, { cwd: workspace, env: { HOME: home, PATH: process.env.PARENT_PATH } });
+              let sandbox;
+              try {
+                git(["init", "-q"]);
+                git(["config", "user.name", "Fixture"]);
+                git(["config", "user.email", "fixture@example.invalid"]);
+                writeFileSync(join(workspace, "review-fixture.txt"), "before review\n");
+                git(["add", "review-fixture.txt"]);
+                git(["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+                sandbox = await openSeatbelt(workspace, home, AbortSignal.timeout(60_000), { planInspection: true });
+                console.log(await sandbox.review(AbortSignal.timeout(60_000)));
+              } finally {
+                sandbox?.close();
+                rmSync(tmp, {recursive:true, force:true});
+              }
+          JS
+            ) && echo "$revision collector passed" || echo "$revision collector failed"
+          done
+      - name: Verify the existing native Auto fixture on baseline
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/installs/$BASELINE"
+          python3 codey/sandbox/macos/native-auto.integration.py "$RUNNER_TEMP/bin-$BASELINE/codey"
