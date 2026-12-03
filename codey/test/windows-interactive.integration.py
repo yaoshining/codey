@@ -157,10 +157,10 @@ def run(entry, root, server):
     write("note.txt", "UNSTAGED_MARKER")
     write("untracked.txt", "UNTRACKED_MARKER")
     write("ignored.txt", "IGNORED_MARKER")
-    index = project / ".git" / "index"
+    index_path = project / ".git" / "index"
 
     def snapshot():
-        return index.read_bytes(), {file.name: file.read_bytes() for file in project.iterdir() if file.is_file()}
+        return index_path.read_bytes(), {file.name: file.read_bytes() for file in project.iterdir() if file.is_file()}
 
     before = snapshot()
     dirty = {"STAGED_MARKER", "UNSTAGED_MARKER", "UNTRACKED_MARKER"}
@@ -193,13 +193,13 @@ def run(entry, root, server):
         sleep(0.05)
         assert not server.requests and snapshot() == before
 
-        for index, (command, scope, expected) in enumerate((
+        for request_count, (command, scope, expected) in enumerate((
             ("/review", "current changes", dirty),
             ("/review base", "commits since merge base with base", committed),
             (f"/review --commit {selected}", f"commit {selected}", {"SELECTED_COMMIT_MARKER"}),
         )):
             cli.send(command)
-            expect_review(scope, expected, index)
+            expect_review(scope, expected, request_count)
         cli.send(f"/review --commit {selected[:12]}")
         cli.expect("full 40-character Git commit SHA")
         assert len(server.requests) == 3
@@ -279,7 +279,7 @@ def run(entry, root, server):
         assert "write" in {item["function"]["name"] for item in execution["tools"]}
         assert "FIXTURE_PLAN_TO_KEEP" in json.dumps(execution["messages"])
         assert (project / "note.txt").read_text(encoding="utf-8") == "FIXTURE_EXECUTED"
-        assert not (project / "UNAPPROVED").exists() and index.read_bytes() == before[0]
+        assert not (project / "UNAPPROVED").exists() and index_path.read_bytes() == before[0]
         cli.quit()
         print("PASS native Windows: Plan read-only, discard, confirmation cancel and explicit execution", flush=True)
 
