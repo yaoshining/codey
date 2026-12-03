@@ -51,6 +51,11 @@ class Terminal:
     def send(self, text):
         self.process.write(text + "\r")
 
+    def choose(self, index):
+        for _ in range(index):
+            self.process.write("\x1b[B")
+        self.send("")
+
     def quit(self):
         self.send("/quit")
         deadline = monotonic() + 10
@@ -146,7 +151,7 @@ def run(entry, root, server):
     commit("base-only.txt", "BASE_ONLY_MARKER")
     git("switch", "-q", "task")
     selected = commit("selected.txt", "SELECTED_COMMIT_MARKER")
-    commit("later.txt", "LATER_COMMIT_MARKER")
+    later = commit("later.txt", "LATER_COMMIT_MARKER")
     write("staged.txt", "STAGED_MARKER")
     git("add", "staged.txt")
     write("note.txt", "UNSTAGED_MARKER")
@@ -162,14 +167,14 @@ def run(entry, root, server):
     committed = {"SELECTED_COMMIT_MARKER", "LATER_COMMIT_MARKER"}
     with terminal(entry, project, root, env) as cli:
         cli.expect("Codey can help with your codebase.")
-        for command, scope, expected in (
-            ("/review", "current changes", dirty),
-            ("/review base", "commits since merge base with base", committed),
-            (f"/review --commit {selected}", f"commit {selected}", {"SELECTED_COMMIT_MARKER"}),
-        ):
-            count = len(server.requests)
+
+        def menu():
+            cli.send("/review --interactive")
+            cli.expect("Review scope")
+            cli.expect("Review one local commit")
+
+        def expect_review(scope, expected, count):
             server.replies.put(("FIXTURE_REVIEW_REPORT", None))
-            cli.send(command)
             cli.expect(f">> Code review started: {scope} <<")
             cli.expect("FIXTURE_REVIEW_REPORT")
             cli.expect("<< Code review finished >>")
@@ -181,11 +186,54 @@ def run(entry, root, server):
             excluded = (dirty | committed | {"BASE_ONLY_MARKER", "IGNORED_MARKER"}) - expected
             assert all(marker not in patch for marker in excluded), patch
             assert snapshot() == before
+
+        menu()
+        cli.process.write("\x1b")
+        # Let the TUI consume Escape before sending the next slash command.
+        sleep(0.05)
+        assert not server.requests and snapshot() == before
+
+        for index, (command, scope, expected) in enumerate((
+            ("/review", "current changes", dirty),
+            ("/review base", "commits since merge base with base", committed),
+            (f"/review --commit {selected}", f"commit {selected}", {"SELECTED_COMMIT_MARKER"}),
+        )):
+            cli.send(command)
+            expect_review(scope, expected, index)
         cli.send(f"/review --commit {selected[:12]}")
         cli.expect("full 40-character Git commit SHA")
         assert len(server.requests) == 3
         print("PASS native Windows: current, local branch and full SHA review with unchanged files and index", flush=True)
 
+        menu()
+        cli.choose(0)
+        expect_review("current changes", dirty, 3)
+
+        menu()
+        cli.choose(1)
+        cli.expect("Local branches")
+        cli.expect("base")
+        cli.choose(1)  # Manual entry is first, followed by the local branch "base".
+        expect_review("commits since merge base with base", committed, 4)
+
+        menu()
+        cli.choose(2)
+        cli.expect("Recent non-merge commits from HEAD")
+        cli.expect(later[:12])
+        cli.choose(1)
+        expect_review(f"commit {later}", {"LATER_COMMIT_MARKER"}, 5)
+
+        menu()
+        cli.choose(2)
+        cli.expect("Enter a full commit SHA")
+        cli.choose(0)
+        cli.expect("Enter a full commit SHA")
+        cli.send(selected)
+        expect_review(f"commit {selected}", {"SELECTED_COMMIT_MARKER"}, 6)
+        assert len(server.requests) == 7
+        print("PASS native Windows: review picker cancellation, all three scopes and manual SHA entry", flush=True)
+
+        plan_start = len(server.requests)
         cli.send("/plan")
         cli.expect("Describe the task or ask a question.")
         server.replies.put(("", ("plan_read", {"path": "note.txt"})))
@@ -193,8 +241,8 @@ def run(entry, root, server):
         server.replies.put(("FIXTURE_PLAN_DISCARDED", None))
         cli.send("Inspect the note and propose changes.")
         cli.expect("FIXTURE_PLAN_DISCARDED")
-        assert len(server.requests) == 6
-        first, second, fallback = (body for _, body in server.requests[3:])
+        assert len(server.requests) == plan_start + 3
+        first, second, fallback = (body for _, body in server.requests[plan_start:])
         for body in (first, second):
             tools = {item["function"]["name"] for item in body["tools"]}
             assert {"plan_read", "plan_list"} <= tools <= {"plan_read", "plan_list", "ask_user"}, tools
@@ -205,7 +253,7 @@ def run(entry, root, server):
         cli.expect("Shell is unavailable in Plan mode.")
         cli.send("/plan cancel")
         cli.expect("Plan discarded. Plan mode remains active.")
-        assert snapshot() == before and len(server.requests) == 6
+        assert snapshot() == before and len(server.requests) == plan_start + 3
 
         server.replies.put(("FIXTURE_PLAN_TO_KEEP", None))
         cli.send("Propose another plan.")
@@ -216,17 +264,17 @@ def run(entry, root, server):
         cli.send("")
         cli.send("/plan execute")
         cli.expect("Stay in Plan")
-        assert snapshot() == before and len(server.requests) == 7
+        assert snapshot() == before and len(server.requests) == plan_start + 4
         # Move to the affirmative option, then submit.
         cli.send("\x1b[B")
         cli.expect("Send a new message to continue.")
-        assert snapshot() == before and len(server.requests) == 7
+        assert snapshot() == before and len(server.requests) == plan_start + 4
 
         server.replies.put(("", ("write", {"path": "note.txt", "content": "FIXTURE_EXECUTED"})))
         server.replies.put(("FIXTURE_EXECUTION_FINISHED", None))
         cli.send("Now execute the confirmed plan.")
         cli.expect("FIXTURE_EXECUTION_FINISHED")
-        assert len(server.requests) == 9
+        assert len(server.requests) == plan_start + 6
         execution = server.requests[-2][1]
         assert "write" in {item["function"]["name"] for item in execution["tools"]}
         assert "FIXTURE_PLAN_TO_KEEP" in json.dumps(execution["messages"])
