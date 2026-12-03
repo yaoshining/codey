@@ -280,8 +280,25 @@ def run(entry, root, server):
         assert "FIXTURE_PLAN_TO_KEEP" in json.dumps(execution["messages"])
         assert (project / "note.txt").read_text(encoding="utf-8") == "FIXTURE_EXECUTED"
         assert not (project / "UNAPPROVED").exists() and index_path.read_bytes() == before[0]
-        cli.quit()
         print("PASS native Windows: Plan read-only, discard, confirmation cancel and explicit execution", flush=True)
+
+        # A command longer than 8 KiB must reach Git Bash in full, including its last line.
+        command = (
+            "printf 'FIXTURE_GIT_BASH_%s\\n' \"$MSYSTEM\"\n"
+            + "# " + "x" * 9000
+            + "\nprintf 'FIXTURE_GIT_BASH_END\\n'"
+        )
+        server.replies.put(("", ("bash", {"command": command})))
+        server.replies.put(("FIXTURE_GIT_BASH_DONE", None))
+        cli.send("Run the Git Bash fixture.")
+        cli.expect("FIXTURE_GIT_BASH_DONE")
+        bash_result = next(
+            msg["content"] for msg in reversed(server.requests[-1][1]["messages"]) if msg["role"] == "tool"
+        )
+        assert re.search(r"FIXTURE_GIT_BASH_(?:MINGW64|UCRT64|CLANG64)", bash_result), bash_result
+        assert "FIXTURE_GIT_BASH_END" in bash_result, bash_result
+        cli.quit()
+        print("PASS native Windows: installed Codey sent a complete long command to Git Bash", flush=True)
 
 
 if __name__ == "__main__":
