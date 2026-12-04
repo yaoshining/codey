@@ -437,9 +437,114 @@ def run_terminal(binary):
     print("PASS: installed Seatbelt terminal displays task-list updates and clear, keeps turns separate, and preserves read-only Plan.")
 
 
+def run_acp(binary):
+    Acp = runpy.run_path(str(Path(__file__).with_name("acp.integration.py")))["Acp"]
+    with tempfile.TemporaryDirectory(prefix="codey-acp-plan-") as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+        _, project, outside, agent, env = setup_fixture(Path(tmp).resolve(), server.server_port)
+        Thread(target=server.serve_forever, daemon=True).start()
+        command = ["acp", "--sandbox=workspace-write", "--provider", "fixture", "--model", "fixture"]
+        flags = [*command, "--acp-plan"]
+        setup = {"cwd": str(project), "mcpServers": []}
+        capabilities = {"elicitation": {"form": {}}}
+
+        def prompt(client, sid, message, expected=None, succeeds=True):
+            start = len(client.seen)
+            result = client.request("session/prompt", sessionId=sid, prompt=[{"type": "text", "text": message}],
+                                    succeeds=succeeds)
+            if expected:
+                text = "".join(frame.get("params", {}).get("update", {}).get("content", {}).get("text", "")
+                               for frame in client.seen[start:])
+                assert expected in text, text
+            return result
+
+        def confirm(client, sid, decision, stale=None):
+            client.next_id += 1
+            request_id = client.next_id
+            client.send({"jsonrpc": "2.0", "id": request_id, "method": "session/prompt",
+                         "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "/plan execute"}]}})
+            form = client.until(lambda f: f.get("method") == "elicitation/create")
+            fields = form["params"]["requestedSchema"]["properties"]
+            assert len(fields) == 1
+            field = next(iter(fields))
+            assert {option["const"] for option in fields[field]["oneOf"]} == {"confirm", "stay"}
+            if stale:
+                client.send(stale)
+            reply = {"jsonrpc": "2.0", "id": form["id"],
+                     "result": {"action": "accept", "content": {field: decision}}}
+            if decision is None:
+                client.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+                reply["result"]["content"][field] = "confirm"
+            else:
+                client.send(reply)
+            result = client.until(lambda f: f.get("id") == request_id)
+            assert result["result"]["stopReason"] == ("cancelled" if decision is None else "end_turn"), result
+            return reply
+
+        with Acp(binary, flags, project, env) as client:
+            client.request("initialize", protocolVersion=1, clientCapabilities=capabilities)
+            sid = client.request("session/new", **setup)["sessionId"]
+            command_frame = client.until(lambda f: f.get("params", {}).get("update", {}).get("sessionUpdate") == "available_commands_update")
+            assert any(item["name"] == "plan" for item in command_frame["params"]["update"]["availableCommands"])
+            count = len(Model.requests)
+            prompt(client, sid, "/plan", "Plan mode · read-only")
+            prompt(client, sid, "/review", succeeds=False)
+            prompt(client, sid, "!touch unapproved", succeeds=False)
+            prompt(client, sid, "/plan execute", succeeds=False)
+            assert len(Model.requests) == count
+            prompt(client, sid, "inspect fixture", "PLAN_WITH_INSPECTION")
+            assert (project / "visible.txt").read_text() == "VISIBLE_NOTE"
+            assert sorted(path.name for path in project.iterdir()) == [".env", "outside-link", "visible.txt"]
+            count = len(Model.requests)
+            prior = confirm(client, sid, None)
+            confirm(client, sid, "stay", prior)
+            assert len(Model.requests) == count and not (project / "approved.txt").exists()
+
+        assert any((agent / "sandbox-acp/plan-v1").glob("*/*.jsonl"))
+        with Acp(binary, command, project, env) as legacy:
+            legacy.initialize()
+            legacy.request("session/load", sessionId=sid, **setup, succeeds=False)
+            legacy_sid = legacy.request("session/new", **setup)["sessionId"]
+            prompt(legacy, legacy_sid, "/plan", succeeds=False)
+        with Acp(binary, flags, project, env) as reopened:
+            reopened.request("initialize", protocolVersion=1, clientCapabilities=capabilities)
+            count = len(Model.requests)
+            reopened.request("session/load", sessionId=sid, **setup)
+            replay = [frame["params"]["update"] for frame in reopened.seen
+                      if frame.get("method") == "session/update"]
+            assert any(update["sessionUpdate"] == "user_message_chunk" and
+                       update["content"]["text"] == "inspect fixture" for update in replay)
+            assert any(update["sessionUpdate"] == "agent_message_chunk" and
+                       update["content"]["text"] == "PLAN_WITH_INSPECTION" for update in replay)
+            assert "restored in Plan" in str(replay)
+            assert len(Model.requests) == count
+            prompt(reopened, sid, "Still planning", "PLAN_STILL_READ_ONLY")
+            prompt(reopened, sid, "inspect fixture", "PLAN_WITH_INSPECTION")
+            count = len(Model.requests)
+            confirm(reopened, sid, "confirm")
+            assert len(Model.requests) == count and not (project / "approved.txt").exists()
+
+        with Acp(binary, flags, project, env) as resumed:
+            resumed.initialize()
+            resumed.request("session/load", sessionId=sid, **setup)
+            prompt(resumed, sid, "approved execution", "AUTO_WRITE_FINISHED")
+            assert (project / "approved.txt").read_text() == "approved"
+            assert not (outside / "blocked.txt").exists()
+            prompt(resumed, sid, "follow-up after execution", "NO_REPEAT_HANDOFF")
+            prompt(resumed, sid, "/plan replacement plan fixture", "REPLACEMENT_PLAN")
+            prompt(resumed, sid, "/plan execute", succeeds=False)
+            prompt(resumed, sid, "/plan cancel", "Plan discarded")
+            prompt(resumed, sid, "follow-up after execution", "NO_REPEAT_HANDOFF")
+        assert not Model.errors, Model.errors
+        server.shutdown()
+    print("PASS: installed Seatbelt ACP Plan, scoped inspection, confirmation and cancel, cold continuation, legacy isolation.")
+
+
+
 if __name__ == "__main__":
     binary = str(Path(sys.argv[1]).absolute())
     if sys.argv[2:] == ["--terminal"]:
         run_terminal(binary)
+    elif sys.argv[2:] == ["--acp"]:
+        run_acp(binary)
     else:
         run(binary)

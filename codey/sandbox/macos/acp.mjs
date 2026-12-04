@@ -4,11 +4,13 @@ import { randomUUID } from "node:crypto";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { DEFAULT_THINKING_LEVEL } from "../../../packages/coding-agent/src/core/defaults.ts";
 import { customQuestionAnswer, questionAsText } from "../../extensions/ask-user.mjs";
+import { planTextLimit } from "../../extensions/plan.mjs";
 import { taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { codeyVersion } from "../../version.mjs";
 import { discoverSkills, loadSkill, projectSkillsCommand } from "./acp-skills.mjs";
 import { readFrames } from "./jsonl.mjs";
+import { nativePlanSession, parseNativePlan, planDialogueMessage, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
 import { missingReviewAncestor, missingReviewBranch, unsupportedReviewCheckout } from "./review-git.mjs";
 import { appendReviewDelta, parseSandboxReview, reviewScope, streamReview } from "./review.mjs";
@@ -183,7 +185,7 @@ function skillSelection(request, parts, isT3) {
 	return { name: match[1], leading, args, carriedContext };
 }
 
-export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeiling,
+export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, planEnabled = false,
 	input = process.stdin, stdout = process.stdout }) {
 	const startup = new AbortController();
 	let initialized = false;
@@ -225,7 +227,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		write({ method: "session/update", params: { sessionId: id, update: item } });
 	}
 
-	async function presentQuestion(question, signal) {
+	async function presentQuestion(question, signal, { allowCustom = true, textFallback = true } = {}) {
 		const current = turn;
 		if (closing || formRequest || !current || current.cancelled || signal?.aborted) return { status: "cancelled" };
 		const session = active;
@@ -234,7 +236,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			update(session.id, { sessionUpdate: "agent_message_chunk", content: textContent(text) });
 			return { status: "waiting", text };
 		}
-		if (!formSupported) return useText();
+		if (!formSupported) return textFallback ? useText() : { status: "unavailable" };
 		const id = `codey-question-${randomUUID()}`;
 		const field = id;
 		const other = `${field}__other`;
@@ -258,14 +260,14 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 						oneOf: question.options.map(({ id, title, description, recommended }) => ({
 							const: id, title: recommended ? `${title} [Recommended]` : title, description,
 						})) },
-					[other]: { type: "string", title: "Custom answer", maxLength: 240 },
+					...(allowCustom ? { [other]: { type: "string", title: "Custom answer", maxLength: 240 } } : {}),
 				} },
 			} });
 		});
 		if (closing || wait.aborted || current !== turn || session !== active) return { status: "cancelled" };
 		if (response?.error?.code === -32601) {
 			formSupported = false;
-			return useText();
+			return textFallback ? useText() : { status: "unavailable" };
 		}
 		if (response?.error !== undefined || response?.result?.action !== "accept") return { status: "cancelled" };
 		const content = response.result.content;
@@ -274,7 +276,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		}
 		const optionId = content[field];
 		const answer = question.options.some((option) => option.id === optionId)
-			? { kind: "option", optionId } : customQuestionAnswer(content[other]);
+			? { kind: "option", optionId } : allowCustom ? customQuestionAnswer(content[other]) : undefined;
 		return answer ? { status: "answered", questionId: question.id, answer } : { status: "cancelled" };
 	}
 
@@ -315,7 +317,12 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	}
 
 	function replay() {
-		for (const message of active.session.messages) {
+		const { session, plan } = active;
+		const messages = plan ? session.sessionManager.getBranch().flatMap((entry) => {
+			const message = entry.type === "message" ? entry.message : planDialogueMessage(entry);
+			return message ? [message] : [];
+		}) : session.messages;
+		for (const message of messages) {
 			if (message.role !== "user" && message.role !== "assistant") continue;
 			const chunks = typeof message.content === "string" ? [textContent(message.content)] : message.content;
 			for (const content of chunks) {
@@ -340,11 +347,12 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		try {
 			// Permission selections are connection-local. A reload always starts supervised.
 			const permission = permissionCeiling === undefined ? undefined : { mode: supervised };
+			const plan = file.planCapable ? nativePlanSession(file.manager) : undefined;
 			const { session } = await createSession(file.manager, id === undefined ? model : undefined, permission,
-				formSupported ? presentQuestion : undefined);
+				formSupported ? presentQuestion : undefined, plan ? () => turn?.planHandoff : undefined);
 			active?.session.dispose();
 			active?.release();
-			active = { session, release: file.release, id: basename(file.manager.getSessionFile()), permission };
+			active = { session, release: file.release, id: basename(file.manager.getSessionFile()), permission, plan };
 		} catch (error) {
 			file.release();
 			throw error;
@@ -355,7 +363,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		if (!turn || turn.cancelled) return;
 		turn.cancelled = true;
 		turn.skills.abort();
-		if (!turn.review) void active.session.abort().catch(() => {});
+		if (!turn.review && !turn.planning) void active.session.abort().catch(() => {});
 	}
 
 	async function reviewChanges({ base, commit }, model) {
@@ -395,11 +403,88 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		return { stopReason: current.cancelled ? "cancelled" : "end_turn" };
 	}
 
+	async function planPrompt(action, text, session) {
+		const { id, plan } = active;
+		const emit = (text) => update(id, { sessionUpdate: "agent_message_chunk", content: textContent(text) });
+		if (action === "cancel") {
+			if (!plan.active) throw new RequestError("Plan mode is inactive.");
+			plan.discard();
+			emit("Plan discarded. Returned to the previous sandbox mode.");
+			return { stopReason: "end_turn" };
+		}
+		const current = { cancelled: false, skills: new AbortController(), planning: true };
+		turn = current;
+		try {
+			if (action === "execute") {
+				if (!plan.active) throw new RequestError("Plan mode is inactive.");
+				if (!formSupported) throw new RequestError("This ACP client cannot confirm Plan. Use /plan cancel to discard it.");
+				let confirmation;
+				try { confirmation = plan.requestExecution("sandbox"); }
+				catch (error) { throw new RequestError(error.message); }
+				const result = await presentQuestion({
+					id: "codey-plan-confirmation", question: confirmation.message,
+					options: [{ id: "confirm", title: "Return to execution" }, { id: "stay", title: "Stay in Plan" }],
+				}, current.skills.signal, { allowCustom: false, textFallback: false });
+				if (!current.cancelled && result.status === "answered" && result.answer.optionId === "confirm") {
+					plan.confirm(confirmation.token);
+					emit("Returned to the previous sandbox mode. Send a new message to continue.");
+				} else {
+					emit(result.status === "unavailable" ? "This ACP client cannot confirm Plan. Use /plan cancel to discard it."
+						: "Plan remains read-only.");
+				}
+			} else {
+				const task = action ?? text;
+				if (action === null && /^[\/!@]/.test(task)) throw new RequestError("This command is unavailable in Plan mode.");
+				if (task.length > planTextLimit) throw new RequestError("Invalid or oversized Plan prompt.");
+				if (task && (!session.model || !runtime.hasConfiguredAuth(session.model.provider))) {
+					throw new RequestError("Select a configured model before planning.", -32000);
+				}
+				if (!plan.active) {
+					plan.enter();
+					emit("Plan mode · read-only. Describe the task or ask a question.\n\n");
+				}
+				if (task) {
+					const { user } = plan.begin(task);
+					const signal = AbortSignal.any([current.skills.signal, AbortSignal.timeout(120_000)]);
+					emit("Exploring the workspace (read-only)…\n\n");
+					try {
+						const result = await runNativePlan({ sandbox, runtime, model: session.model, history: plan.history,
+							prompt: task, signal, ask: (question, signal) => presentQuestion(question, signal), report: emit });
+						signal.throwIfAborted();
+						if (result) {
+							plan.finish(user, result);
+							if (!result.waiting) emit(result.text);
+						}
+					} catch {
+						emit(current.cancelled ? "Plan turn canceled. Plan remains read-only."
+							: signal.aborted ? "The Plan turn timed out." : "The Plan turn could not be completed.");
+					}
+				}
+			}
+			return { stopReason: current.cancelled ? "cancelled" : "end_turn" };
+		} finally {
+			plan.invalidate();
+			turn = undefined;
+		}
+	}
+
 	async function prompt(params) {
 		const session = checkedSession(params);
 		const parts = promptParts(params.prompt);
 		let text = parts.join("\n");
 		const request = promptRequest(params.prompt, isT3);
+		const userText = request?.userText?.trim() ?? text.trim();
+		const action = parseNativePlan(userText);
+		if (action !== null || active.plan?.active) {
+			if (!active.plan) throw new RequestError("Start a new Codey ACP session with --acp-plan to use Plan.");
+			const rest = params.prompt.slice((request?.index ?? 0) + 1);
+			const textOnly = params.prompt.every((block) => block.type === "text");
+			if (!textOnly || !userText || (parts.length > 1 && (!isT3 || !request || rest.length > 1 ||
+				rest.some((block) => !block.text.startsWith("<runtime_info>") || !block.text.includes("</runtime_info>"))))) {
+				throw new RequestError("Send a standalone text prompt in Plan mode, without attachments.");
+			}
+			return planPrompt(action, userText, session);
+		}
 		const directReview = /^\s*\/review(?:\s|$)/.test(text);
 		const reviewText = directReview ? parts[0] : request?.userText;
 		let review;
@@ -422,7 +507,9 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		}
 		if (review) return reviewChanges(review, session.model);
 		const selection = skillSelection(request, parts, isT3);
-		const current = { cancelled: false, skills: new AbortController() };
+		const handoff = active.plan?.pendingHandoff();
+		const current = { cancelled: false, skills: new AbortController(),
+			planHandoff: handoff && { ...handoff, mode: "sandbox execution" } };
 		turn = current;
 		const id = active.id;
 		const localReply = async (reply) => {
@@ -528,7 +615,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				discovery = setupDiscovery(catalog, prepared.model);
 			} else {
 				({ workspace, runtime, model, createSession, managedProviders, defaultThinkingLevel, runProjectSkill, sandbox } = prepared);
-				open = sandboxAcpSessions(home, workspace, permissionCeiling !== undefined);
+				open = sandboxAcpSessions(home, workspace, permissionCeiling !== undefined, planEnabled);
 			}
 			return {
 				protocolVersion: 1, agentInfo: { name: "codey", title: "Codey", version: codeyVersion },
@@ -552,10 +639,13 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				if (typeof params.sessionId !== "string" || !params.sessionId) throw new RequestError("A session ID is required.");
 				await attach(params.sessionId);
 				replay();
+				if (active.plan?.active) update(active.id, { sessionUpdate: "agent_message_chunk",
+					content: textContent("Plan mode · read-only. This session was restored in Plan.") });
 				return { ...config(active.session, true), ...permissionState() };
 			case setPermissionMode: {
 				if (permissionCeiling === undefined) throw methodNotFound();
 				checkedSession(params);
+				if (active.plan?.active) throw new RequestError("Permission mode cannot change while Plan is active.");
 				if (params.mode === "auto") throw new RequestError("Auto is unavailable. Codey has no automatic approval reviewer in this mode.");
 				if (params.mode === "full-access") throw new RequestError("Full access is unavailable in Codey ACP.");
 				if (!permittedModes.includes(params.mode)) throw new RequestError("Permission mode is unknown or exceeds the launch ceiling.");
@@ -618,6 +708,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				if (method !== "session/new" && method !== "session/load") return;
 				const availableCommands = userSkills.map(({ name, description }) => ({ name: `$${name}`, description }));
 				availableCommands.push(reviewCommand);
+				if (planEnabled) availableCommands.push({ name: "plan",
+					description: "Explore in read-only Plan mode", input: { hint: "[task], execute, or cancel" } });
 				if (!discovery) availableCommands.push({
 					name: `$${projectSkillsCommand}`, description: "List skills in the current Codey sandbox workspace",
 				});
