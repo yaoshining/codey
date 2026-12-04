@@ -134,10 +134,14 @@ export async function prepareWorktreeTrust(expectedSource, argv) {
 			}
 			if (!hasTrustRequiringProjectResources(current.checkout)) return "empty";
 			if (target === true) return "trusted";
-			return expectedSource && realpathSync(expectedSource) === current.source &&
-				source?.decision === true && source.path === current.source
-				? "inherited"
-				: "unknown";
+			if (!expectedSource || source?.decision !== true || source.path !== current.source) return "unknown";
+			// A stale source record cannot grant inherited trust. The checkout's own
+			// identity is still verified, so the host may ask about this launch.
+			try {
+				return realpathSync(expectedSource) === current.source ? "inherited" : "unknown";
+			} catch {
+				return "unknown";
+			}
 		} catch {
 			return "blocked";
 		}
