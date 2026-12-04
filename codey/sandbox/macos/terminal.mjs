@@ -97,6 +97,7 @@ async function launch() {
 		options: {
 			sandbox: { type: "string" },
 			"acp-permissions": { type: "boolean" },
+			"acp-plan": { type: "boolean" },
 			"native-auto": { type: "boolean" },
 			"native-auto-plan": { type: "boolean" },
 			workspace: { type: "string" },
@@ -117,13 +118,13 @@ async function launch() {
 		},
 	});
 	if (acp) {
-		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp skills --help";
+		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp skills --help";
 		if (values.help) return console.log(acpHelp);
 		if (!["workspace-write", "read-only"].includes(values.sandbox)) throw new Error(acpHelp);
-		if (Object.keys(values).some((key) => !["sandbox", "acp-permissions", "workspace", "provider", "model"].includes(key))) {
+		if (Object.keys(values).some((key) => !["sandbox", "acp-permissions", "acp-plan", "workspace", "provider", "model"].includes(key))) {
 			throw new Error("Unsupported option for Codey ACP.");
 		}
-	} else if (values["acp-permissions"] || values.sandbox !== "workspace-write") {
+	} else if (values["acp-permissions"] || values["acp-plan"] || values.sandbox !== "workspace-write") {
 		throw new Error(help);
 	}
 	const permissionCeiling = acp && (values.sandbox === "read-only" || values["acp-permissions"]) ? values.sandbox : undefined;
@@ -205,7 +206,7 @@ async function launch() {
 			workspace = nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
 			if (!lstatSync(workspace).isDirectory()) throw new Error("The workspace must be a directory.");
 			initial = await openSeatbelt(workspace, home, signal, {
-				permissionCeiling, planInspection: (!rpc && !acp) || (nativeAutoPlan && !values["no-tools"]),
+				permissionCeiling, planInspection: (!rpc && !acp) || (acp && values["acp-plan"]) || (nativeAutoPlan && !values["no-tools"]),
 			});
 		}
 		hostDir = mkdtempSync("/private/tmp/codey-sandbox-model-");
@@ -257,17 +258,17 @@ async function launch() {
 		};
 		return { workspace, runtime, model, newSession, defaultThinkingLevel, managedProviders,
 			...(acp ? { runProjectSkill: initial.executeReadOnly ?? initial.execute, sandbox: initial } : {}),
-			createSession: (manager, currentModel, permission, presentQuestion) => newSession(workspace, permission ? {
+			createSession: (manager, currentModel, permission, presentQuestion, planHandoff) => newSession(workspace, permission ? {
 				execute: (name, args, signal) => {
 					// Bash stays read-only in both modes, including any surviving child process.
 					const execute = permission.mode === "auto-accept-edits" && (name === "edit" || name === "write")
 						? initial.execute : initial.executeReadOnly;
 					return execute(name, args, signal);
 				},
-			} : initial, manager, currentModel, [], presentQuestion) };
+			} : initial, manager, currentModel, [], presentQuestion, undefined, undefined, planHandoff) };
 	}
 	try {
-		if (acp) return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling });
+		if (acp) return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, planEnabled: values["acp-plan"] === true });
 		let prepared;
 		try {
 			prepared = await prepare(false, startup.signal);

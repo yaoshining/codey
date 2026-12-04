@@ -16,8 +16,8 @@ const newThread = "Start a new, empty T3 chat with the sandbox enabled.";
 export const sandboxRpcSessions = (home, workspace, ephemeral, nativeAuto) => sandboxSessions(
 	home, workspace, ephemeral, false, nativeAuto ? "sandbox-rpc-auto" : "sandbox-rpc", nativeAuto?.planEnabled === true,
 );
-export const sandboxAcpSessions = (home, workspace, managedPermissions) => sandboxSessions(
-	home, workspace, false, true, managedPermissions ? "sandbox-acp-permissions" : "sandbox-acp",
+export const sandboxAcpSessions = (home, workspace, managedPermissions, planCapable = false) => sandboxSessions(
+	home, workspace, false, true, managedPermissions ? "sandbox-acp-permissions" : "sandbox-acp", planCapable,
 );
 
 function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-rpc", planCapable = false) {
@@ -32,7 +32,7 @@ function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-r
 	const agent = join(codey, "agent");
 	const store = join(agent, storeName);
 	const workspaceKey = createHash("sha256").update(workspace).digest("hex");
-	// Default Auto keeps the path expected by existing clients. Older binaries
+	// Default sessions keep the path expected by existing clients. Older binaries
 	// must refuse Plan session files rather than ignore saved read-only state.
 	const planStore = join(store, "plan-v1");
 	const directory = join(planCapable ? planStore : store, workspaceKey);
