@@ -36,11 +36,7 @@ export const taskListTool = {
 	renderResult(result) {
 		const snapshot = result.details?.codeyTaskList;
 		if (!snapshot) return new Text(result.content[0]?.text ?? "", 0, 0);
-		const lines = snapshot.plan.length
-			? snapshot.plan.map(({ step, status }) => `${statusMark[status]} ${step}`)
-			: ["Task list cleared."];
-		if (snapshot.explanation) lines.unshift(snapshot.explanation);
-		return new Text(lines.join("\n"), 0, 0);
+		return new Text(taskListLines(snapshot).join("\n"), 0, 0);
 	},
 	async execute(_id, { plan, explanation }, signal) {
 		signal?.throwIfAborted();
@@ -66,6 +62,15 @@ export const taskListTool = {
 		};
 	},
 };
+
+/** Format the lines of a snapshot returned by update_plan. */
+export function taskListLines(snapshot) {
+	const lines = snapshot.plan.length
+		? snapshot.plan.map(({ step, status }) => `${statusMark[status]} ${step}`)
+		: ["Task list cleared."];
+	if (snapshot.explanation) lines.unshift(snapshot.explanation);
+	return lines;
+}
 
 export default function taskList(pi) {
 	pi.registerTool(taskListTool);

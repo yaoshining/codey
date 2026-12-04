@@ -20,6 +20,8 @@ codey --sandbox workspace-write --workspace /path/to/task
 
 在沙箱终端运行 `/review --commit <完整 SHA>`，只比较该本地非合并提交和它的父提交。根提交与空树比较。需要完整 40 位 SHA，父提交缺失时会停止。原生 Auto RPC 客户端可在 `get_state.codeyCommitReviewVersion` 为 `1` 时使用同一语法。macOS 沙箱 Local ACP 也支持同一语法。
 
+沙箱终端在执行时会显示模型更新的[任务清单](Workflow.md#执行中的任务清单)。清单只报告进度。
+
 ### 终端只读 Plan
 
 在沙箱的交互终端输入 `/plan` 或 `/plan <任务>`。目录浏览和有限文本读取由只读 Seatbelt worker 执行，也可在终端回答模型的结构化提问。Plan 中不可用手动 shell、HTTPS 审批、审查或工作树管理。`/plan cancel` 丢弃计划并回到沙箱执行模式。`/plan execute` 经确认回到原权限，必须再发一条消息才开始执行。
@@ -71,13 +73,15 @@ codey sandbox --commit HEAD --image "$image"
 
 兼容的原生客户端可用 `codey --sandbox=workspace-write --mode rpc --native-auto` 启动。Codey 通过启动检查后才报告 Auto 已就绪。工作区内允许的编辑和离线命令在 Seatbelt 内直接执行。工具联网、MCP、受保护路径与工作区外写入会被拒绝。
 
-Y3 原生 Codey Auto 的 `/review` 使用同一个只读 worker，也可审查当前 linked worktree 的未提交改动。Codey 原生 RPC 提供 `codeyBaseReviewVersion: 1` 标记供客户端接入基准分支审查。当前 Y3 原生 Auto 只转发不带参数的 `/review`。
+Y3 原生 Codey Auto 的 `/review` 使用同一个只读 worker，也可审查当前 linked worktree 的未提交改动。新版 Y3 原生 Codey Auto 在检测到配套 Codey 的 `codeyBaseReviewVersion: 1` 或 `codeyCommitReviewVersion: 1` 后，分别支持 `/review <本地分支>` 和 `/review --commit <完整 SHA>`。
 
 隔离不可用时，Codey 返回明确的启动状态并退出。客户端可在新会话中提示切回 Supervised，再走已有的人工审批流程。正在运行或已保存的 Auto 会话需要原模式与工作区，不会降级，也不会迁移普通或 ACP 会话。此接口需要客户端接入。[启动与回退契约](../../codey/sandbox/macos/README.md#native-codey-rpc-auto)
 
 ### macOS 沙箱 ACP
 
 运行 `codey acp --sandbox=workspace-write` 可由 ACP 客户端通过 stdio 启动 Codey。该入口只支持 macOS Seatbelt。工具在启动时确定的单个工作目录内运行，工具网络始终关闭。ACP 不接入 T3 的逐次审批、MCP、文件系统或终端回调。附件、嵌入资源、额外工作目录和项目扩展不受支持。登录需在普通终端启动 `codey` 后输入 `/login`。T3 配置见 [ACP Local command](Workflow.md#t3-的-acp-local-command)。
+
+Local ACP 项目聊天也支持 `/review`、`/review <本地分支>` 和 `/review --commit <完整 SHA>`。这些命令经 ACP 发送，设置页只探测命令信息。
 
 #### ACP 权限
 
