@@ -264,7 +264,11 @@ const review = localCommand((runtime) => Effect.gen(function* () {
 	for (const [index, command] of ["/review", "/review main", `/review --commit ${head}`].entries()) {
 		assert.equal(yield* send(runtime, thread, command, index + 1, { expected: "Code review finished" }), "completed");
 	}
-	console.log("PASS: pinned T3 Local ACP adapter delivered three slash commands and received the review text.");
+	yield* sendHandoff(runtime, thread, "/review", 4, "HANDOFF_HISTORY_MARKER /review main",
+		{ expected: "Code review finished" });
+	yield* sendHandoff(runtime, thread, "Normal handoff chat", 5, "Quoted history: /review main",
+		{ expected: "STREAM_OK" });
+	console.log("PASS: pinned T3 Local ACP adapter delivered three slash commands, routed a handoff review and ignored review text in carried history.");
 }));
 
 const scenario = mode === "review" ? review : mode === "question" ? questions : mode === "pending-chat" ? pendingChat : mode === "probe" || mode === "pending-probe"

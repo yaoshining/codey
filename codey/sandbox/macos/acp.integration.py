@@ -659,9 +659,11 @@ def run_review(binary, t3_fixture=None):
             before = len(Model.requests)
             subprocess.run(["node", t3_fixture, binary, str(workspace), "review"], check=True, env=env, timeout=140)
             requests = Model.requests[before:]
-            assert len(requests) == 3, requests
-            for request, included in zip(requests, ("UNTRACKED", "TARGET_COMMIT", "LATER_COMMIT"), strict=True):
+            assert len(requests) == 5, requests
+            for request, included in zip(requests[:4], ("UNTRACKED", "TARGET_COMMIT", "LATER_COMMIT", "UNTRACKED"), strict=True):
                 assert not request.get("tools") and included in str(request["messages"]), request
+                assert "HANDOFF_HISTORY_MARKER" not in str(request["messages"]), request
+            assert requests[-1].get("tools") and "Normal handoff chat" in str(requests[-1]["messages"])
             assert index.read_bytes() == before_index
         server.shutdown()
     print("PASS: installed Seatbelt ACP review scopes, no model tools, cancellation, unmodified files and index.", flush=True)

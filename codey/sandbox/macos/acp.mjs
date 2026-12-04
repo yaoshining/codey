@@ -140,7 +140,7 @@ function promptParts(blocks) {
 	});
 }
 
-function skillSelection(blocks, parts, isT3) {
+function promptRequest(blocks, isT3) {
 	// T3 prepends external context blocks and may wrap its first user message in instructions.
 	const index = blocks.findIndex((item) => item.type !== "text" || !/^<external_[\w-]+>/.test(item.text));
 	const block = blocks[index];
@@ -153,7 +153,7 @@ function skillSelection(blocks, parts, isT3) {
 		const separator = userText.indexOf(t3HandoffSeparator);
 		if (separator >= 0 || userText.startsWith("Context handoff (")) {
 			// T3 v1 flattens history and the user text into one block. Ambiguous or unfamiliar
-			// frames remain ordinary model context and must not dispatch any skill.
+			// frames remain ordinary model context and must not dispatch a command.
 			const header = t3HandoffHeader.exec(userText)?.[0] ?? "";
 			const coverage = header && t3HandoffCoverage.exec(userText.slice(header.length))?.[0];
 			const prefix = coverage ? header + coverage : t3CondensedHandoff.exec(userText)?.[0];
@@ -162,6 +162,13 @@ function skillSelection(blocks, parts, isT3) {
 			userText = userText.slice(separator + t3HandoffSeparator.length);
 		}
 	}
+	const instructions = wrapped ? `${block.text.slice(0, end)}\n</t3_code_instructions>` : "";
+	return { userText, index, instructions, history };
+}
+
+function skillSelection(request, parts, isT3) {
+	if (!request) return;
+	const { userText, index, instructions, history } = request;
 	// A leading token takes literal arguments. Inline references take no arguments.
 	const match = /(?:^|\s)\$([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)/.exec(userText);
 	if (!match || match[1].length > 64) return;
@@ -169,7 +176,6 @@ function skillSelection(blocks, parts, isT3) {
 	const args = leading ? userText.slice(match.index + match[0].length).trim() : "";
 	let carriedContext;
 	if (isT3) {
-		const instructions = wrapped ? `${block.text.slice(0, end)}\n</t3_code_instructions>` : "";
 		carriedContext = [...parts.slice(0, index), instructions, history, ...parts.slice(index + 1)]
 			.filter((part) => part.trim()).join("\n\n");
 	}
@@ -392,12 +398,20 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		const session = checkedSession(params);
 		const parts = promptParts(params.prompt);
 		let text = parts.join("\n");
+		const request = promptRequest(params.prompt, isT3);
+		const directReview = /^\s*\/review(?:\s|$)/.test(text);
+		const reviewText = directReview ? parts[0] : request?.userText;
 		let review;
-		if (/^\s*\/review(?:\s|$)/.test(text)) {
-			if (parts.length !== 1 || params.prompt[0].type !== "text" || /[\r\n\0]/.test(text.trim())) {
-				throw new RequestError("Send /review in one text block, without attachments.");
+		if (reviewText && /^\s*\/review(?:\s|$)/.test(reviewText)) {
+			// T3 can flatten a conversation handoff into the user block on a provider switch.
+			// Allow only recognized transport context and never include it in the review.
+			const rest = params.prompt.slice((request?.index ?? 0) + 1);
+			const transport = isT3 && !directReview && rest.length <= 1 && rest.every((block) =>
+				block.type === "text" && block.text.startsWith("<runtime_info>") && block.text.includes("</runtime_info>"));
+			if ((parts.length !== 1 && !transport) || /[\r\n\0]/.test(reviewText.trim())) {
+				throw new RequestError("Send /review as a standalone command, without attachments.");
 			}
-			try { review = parseSandboxReview(text, { allowCommit: true }); }
+			try { review = parseSandboxReview(reviewText, { allowCommit: true }); }
 			catch (error) { throw new RequestError(error.message); }
 		} else if (!text.trim() || /^[\s]*[!/]/.test(text) || text.includes("\0")) {
 			throw new RequestError("Send a text prompt or /review. Other slash commands and manual shell commands are unavailable.");
@@ -406,7 +420,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			throw new RequestError("Select a configured model or sign in with /login in ordinary Codey.", -32000);
 		}
 		if (review) return reviewChanges(review, session.model);
-		const selection = skillSelection(params.prompt, parts, isT3);
+		const selection = skillSelection(request, parts, isT3);
 		const current = { cancelled: false, skills: new AbortController() };
 		turn = current;
 		const id = active.id;
