@@ -612,17 +612,18 @@ def run_review(binary, t3_fixture=None):
             before = len(Model.requests)
             assert "No changes to review." in turn("/review")
             assert turn("/review --commit short", succeeds=False)["code"] == -32602
-            assert "local branch" in turn("/review missing-branch").lower()
+            missing = turn("/review missing-branch")
+            assert "The requested local base branch does not exist." in missing, missing
             assert len(Model.requests) == before
-            put("edit.txt", "STAGED")
+            put("edit.txt", "STAGED_EDIT")
             git("add", "edit.txt")
-            put("edit.txt", "UNSTAGED")
+            put("edit.txt", "WORKTREE_EDIT")
             put("new.txt", "UNTRACKED")
             put("ignore.txt", "IGNORED_MARKER")
             index = workspace / ".git/index"
             before_index = index.read_bytes()
             before_files = {path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()}
-            dirty = ("STAGED", "UNSTAGED", "UNTRACKED")
+            dirty = ("STAGED_EDIT", "WORKTREE_EDIT", "UNTRACKED")
             committed = ("TARGET_COMMIT", "LATER_COMMIT")
             for command, included, excluded in [
                 ("/review", dirty, committed),
