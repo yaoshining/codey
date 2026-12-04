@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { DEFAULT_THINKING_LEVEL } from "../../../packages/coding-agent/src/core/defaults.ts";
 import { customQuestionAnswer, questionAsText } from "../../extensions/ask-user.mjs";
+import { taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { codeyVersion } from "../../version.mjs";
 import { discoverSkills, loadSkill, projectSkillsCommand } from "./acp-skills.mjs";
@@ -433,6 +434,16 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			return { stopReason: "end_turn" };
 		};
 		const stop = session.subscribe((event) => {
+			if ((event.type === "tool_execution_start" || event.type === "tool_execution_end") &&
+				event.toolName === taskListTool.name) {
+				const snapshot = taskListSnapshot(event);
+				if (snapshot && !current.cancelled) update(id, {
+					// ACP v1 plan is the checklist supported by current T3 and Y3 Local ACP clients.
+					sessionUpdate: "plan",
+					entries: snapshot.plan.map(({ step, status }) => ({ content: step, priority: "medium", status })),
+				});
+				return;
+			}
 			const question = finalizedQuestionText(event);
 			if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
 				update(id, { sessionUpdate: "agent_message_chunk", content: textContent(event.assistantMessageEvent.delta) });

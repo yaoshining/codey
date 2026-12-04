@@ -53,7 +53,9 @@ Ctrl+C 中止当前规划请求，并保持只读状态。`/plan cancel` 丢弃�
 }
 ```
 
-版本 1 的状态为 `pending`、`in_progress` 和 `completed`。`explanation` 可省略。宿主应验证版本和字段，再用最新快照替换同一回合的 `todo_list`。使用自己的会话与回合 ID 关联，由 `toolCallId` 去重。忽略无效版本、未完成工具事件和回合外或历史回放的数据。模型输出的聊天文本和工具参数都不是快照。Y3 的任务清单界面接线另行交付。
+版本 1 的状态为 `pending`、`in_progress` 和 `completed`。`explanation` 可省略。宿主应验证版本和字段，再用最新快照替换同一回合的 `todo_list`。使用自己的会话与回合 ID 关联，由 `toolCallId` 去重。忽略无效版本、未完成工具事件和回合外或历史回放的数据。模型输出的聊天文本和工具参数都不是快照。支持该接口的新版 Y3 原生 Codey 提供方会显示任务清单。
+
+macOS 沙箱 Local ACP 通过 ACP v1 的 `session/update` 发送执行中的完整 `plan` 清单。支持该事件的客户端可在对话中显示进度，空清单用于清除。它只报告执行进度。Local ACP 的只读审查轮和设置页探测不会调用这个工具。
 
 ## 审查改动
 

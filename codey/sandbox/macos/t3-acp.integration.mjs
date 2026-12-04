@@ -129,12 +129,13 @@ function localCommand(fn, initialNativeThreadId) {
 	}).pipe(Effect.scoped, Effect.provide(layer));
 }
 
-function send(runtime, providerThread, text, ordinal, { interrupt = false, expected, inlineContextLength, reply } = {}) {
+function send(runtime, providerThread, text, ordinal, { interrupt = false, expected, inlineContextLength, reply, taskLists } = {}) {
 	return Effect.gen(function* () {
 		let turnId;
 		let displayed = false;
 		const terminal = yield* runtime.events.pipe(Stream.tap((event) => Effect.gen(function* () {
 			displayed ||= expected !== undefined && JSON.stringify(event).includes(expected);
+			if (taskLists && event.type === "plan.updated" && event.plan.kind === "todo_list") taskLists.push(event.plan);
 			if (reply && event.type === "turn_item.updated" && event.turnItem.type === "user_input_request" &&
 				event.turnItem.status === "waiting") {
 				const answer = reply;
@@ -271,7 +272,24 @@ const review = localCommand((runtime) => Effect.gen(function* () {
 	console.log("PASS: pinned T3 Local ACP adapter delivered three slash commands, routed a handoff review and ignored review text in carried history.");
 }));
 
-const scenario = mode === "review" ? review : mode === "question" ? questions : mode === "pending-chat" ? pendingChat : mode === "probe" || mode === "pending-probe"
+const taskList = localCommand((runtime) => Effect.gen(function* () {
+	const thread = yield* runtime.ensureThread({ threadId, modelSelection: selection, runtimePolicy: policy });
+	const first = [], next = [], followup = [];
+	for (const [ordinal, prompt, taskLists] of [[1, "CODEY_ACP_FIRST", first], [2, "CODEY_ACP_NEW", next],
+		[3, "CODEY_ACP_FOLLOWUP", followup]]) {
+		assert.equal(yield* send(runtime, thread, prompt, ordinal, { expected: "FIXTURE_FINISHED", taskLists }), "completed");
+	}
+	assert.ok(first.some(({ steps }) => steps[0]?.text === "Inspect inputs" && steps[0]?.status === "running"), first);
+	assert.ok(first.some(({ steps }) => steps[1]?.text === "Implement" && steps[1]?.status === "running"), first);
+	assert.ok(first.some(({ steps }) => steps.length === 3 && steps.every(({ status }) => status === "completed")), first);
+	assert.ok(next.some(({ steps }) => steps[0]?.text === "New task" && steps[0]?.status === "running"), next);
+	assert.ok(next.some(({ steps }) => steps.length === 0), next);
+	assert.notEqual(first[0].id, next[0].id);
+	assert.deepEqual(followup, []);
+	console.log("PASS: pinned Local ACP adapter projected progress snapshots and clear to per-turn TodoList.");
+}));
+
+const scenario = mode === "task-list" ? taskList : mode === "review" ? review : mode === "question" ? questions : mode === "pending-chat" ? pendingChat : mode === "probe" || mode === "pending-probe"
 	? settingsSnapshot.pipe(Effect.andThen(probeSettings)) : chat.pipe(Effect.andThen(handoff));
 await Effect.runPromise(scenario
 	.pipe(Effect.timeout("210 seconds")));

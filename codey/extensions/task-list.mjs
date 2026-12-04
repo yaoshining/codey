@@ -63,6 +63,14 @@ export const taskListTool = {
 	},
 };
 
+/** Read an accepted snapshot from the current session's top-level tool events. */
+export function taskListSnapshot(event) {
+	if (event.type !== "tool_execution_end" || event.toolName !== taskListTool.name ||
+		event.isError || event.parentToolCallId !== undefined) return;
+	const snapshot = event.result.details?.codeyTaskList;
+	if (snapshot?.version === 1) return snapshot;
+}
+
 /** Format the lines of a snapshot returned by update_plan. */
 export function taskListLines(snapshot) {
 	const lines = snapshot.plan.length

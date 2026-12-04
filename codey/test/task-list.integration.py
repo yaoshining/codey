@@ -1,9 +1,10 @@
-"""Exercise versioned progress snapshots through installed Codey JSONL RPC."""
+"""Exercise progress snapshots through installed Codey RPC and Local ACP."""
 
 import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -55,7 +56,11 @@ class Model(BaseHTTPRequestHandler):
         else:
             assert "update_plan" in tools, tools
         outcomes = [message for message in messages[latest:] if message["role"] == "tool"]
-        plan = {"first fixture": PLAN, "invalid fixture": INVALID, "new fixture": NEXT, "tools disabled": []}[prompt]
+        cases = {"first fixture": PLAN, "invalid fixture": INVALID, "new fixture": NEXT, "tools disabled": [],
+                 "CODEY_ACP_FIRST": PLAN, "CODEY_ACP_INVALID": INVALID, "CODEY_ACP_NEW": NEXT,
+                 "CODEY_ACP_FOLLOWUP": []}
+        command = next(line for line in prompt.splitlines() if line in cases)
+        plan = cases[command]
         if len(outcomes) < len(plan):
             call = {"index": 0, "id": f"plan_{len(self.requests)}", "type": "function",
                     "function": {"name": "update_plan", "arguments": json.dumps(plan[len(outcomes)])}}
@@ -72,7 +77,7 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def run(binary, native, terminal):
+def run(binary, native, terminal, acp=False, adapter=None):
     rpc = runpy.run_path(str(Path(__file__).resolve().parents[1] / "sandbox/macos/rpc.integration.py"))["Rpc"]
     with tempfile.TemporaryDirectory(prefix="codey-task-list-") as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         root = Path(tmp).resolve()
@@ -82,11 +87,39 @@ def run(binary, native, terminal):
         agent.mkdir(parents=True)
         (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
             "api": "openai-completions", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
-            "apiKey": "synthetic-key", "models": [{"id": "fixture"}],
+            "apiKey": "synthetic-key", "models": [{"id": "fixture"},
+                *([{"id": "fixture-think", "reasoning": True, "compat": {"supportsReasoningEffort": True}}] if acp else [])],
         }}}))
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         env = {"HOME": str(home), "PATH": os.environ["PATH"]}
+        if acp:
+            acp_fixture = Path(__file__).resolve().parents[1] / "sandbox/macos/acp.integration.py"
+            with runpy.run_path(str(acp_fixture))["Acp"](binary, ["acp", "--sandbox=read-only"], project, env) as client:
+                client.initialize()
+                setup = {"cwd": str(project), "mcpServers": []}
+                sid = client.request("session/new", **setup)["sessionId"]
+                for prompt, snapshots in (("CODEY_ACP_FIRST", PLAN), ("CODEY_ACP_INVALID", []),
+                                          ("CODEY_ACP_NEW", NEXT), ("CODEY_ACP_FOLLOWUP", [])):
+                    start = len(client.seen)
+                    result = client.request("session/prompt", sessionId=sid, prompt=[{"type": "text", "text": prompt}])
+                    updates = [frame["params"]["update"] for frame in client.seen[start:] if frame.get("method") == "session/update"]
+                    assert result["stopReason"] == "end_turn"
+                    assert any(item.get("content", {}).get("text") == "FIXTURE_FINISHED" for item in updates)
+                    plans = [item["entries"] for item in updates if item["sessionUpdate"] == "plan"]
+                    assert plans == [[{"content": step["step"], "status": step["status"], "priority": "medium"}
+                                      for step in entry["plan"]] for entry in snapshots], plans
+                    assert not any(item["sessionUpdate"].startswith("tool_call") for item in updates), updates
+                start = len(client.seen)
+                client.request("session/load", sessionId=sid, **setup)
+                assert not any(item.get("params", {}).get("update", {}).get("sessionUpdate") == "plan"
+                               for item in client.seen[start:])
+            if adapter:
+                subprocess.run(["node", adapter, binary, str(project), "task-list"], check=True, env=env, timeout=150)
+            assert not list(project.iterdir()), list(project.iterdir())
+            server.shutdown()
+            print("PASS: installed ACP publishes task snapshots, ignores invalid input and does not replay on turn or session load.")
+            return
         flags = ["--mode", "rpc", "--offline", "--no-approve", "--no-session",
                  "--provider", "fixture", "--model", "fixture"]
         if native:
@@ -140,4 +173,7 @@ def run(binary, native, terminal):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], "--native-auto" in sys.argv[2:], "--terminal" in sys.argv[2:])
+    if sys.argv[2:3] == ["--acp"]:
+        run(sys.argv[1], False, False, acp=True, adapter=sys.argv[3] if len(sys.argv) > 3 else None)
+    else:
+        run(sys.argv[1], "--native-auto" in sys.argv[2:], "--terminal" in sys.argv[2:])
