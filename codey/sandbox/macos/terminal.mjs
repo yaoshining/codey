@@ -14,7 +14,7 @@ import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/
 import { styleInfo, styleReviewMarker } from "../../branding.mjs";
 import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.mjs";
 import { askUserTool } from "../../extensions/ask-user.mjs";
-import { taskListLines, taskListTool } from "../../extensions/task-list.mjs";
+import { taskListLines, taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { runSandboxAcp } from "./acp.mjs";
 import { manageSkillTrust } from "./acp-skills.mjs";
 import { hostModel } from "./host-model.mjs";
@@ -245,7 +245,7 @@ async function launch() {
 				},
 			}));
 			customTools.push(...extras);
-			if (nativeAuto && !values["no-tools"]) customTools.push(taskListTool);
+			if ((nativeAuto || acp) && !values["no-tools"]) customTools.push(taskListTool);
 			const tools = customTools.map(({ name }) => name);
 			if (!values["no-tools"]) tools.push(askUserTool.name);
 			const extensions = await sandboxQuestionExtensions(cwd, !values["no-tools"], presentQuestion, canPresentQuestion, codexSpeed, planHandoff);
@@ -373,13 +373,8 @@ async function readCommands(state, home, runtime, model, input, createSession, a
 		}
 	});
 	function onEvent(event) {
-		if (event.type === "tool_execution_end" && event.toolName === taskListTool.name &&
-			!event.isError && event.parentToolCallId === undefined && !active?.signal.aborted) {
-			const snapshot = event.result.details?.codeyTaskList;
-			if (snapshot?.version === 1) {
-				console.log(["Task list", ...taskListLines(snapshot)].join("\n"));
-			}
-		}
+		const snapshot = taskListSnapshot(event);
+		if (snapshot && !active?.signal.aborted) console.log(["Task list", ...taskListLines(snapshot)].join("\n"));
 		if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
 			process.stdout.write(display(event.assistantMessageEvent.delta));
 		}
