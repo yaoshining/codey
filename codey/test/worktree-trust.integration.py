@@ -44,7 +44,8 @@ def main(binary):
         assert not marker.exists()
 
         def run(label, entries, *, response=None, expected=False, inherit=True,
-                flags=(), settings=None, retarget=False, global_hook=False, ordinary=False):
+                flags=(), settings=None, retarget=False, global_hook=False, ordinary=False,
+                recorded_source=None):
             marker.unlink(missing_ok=True)
             trust = json.dumps(entries)
             trust_path.write_text(trust)
@@ -57,7 +58,7 @@ def main(binary):
                 hook.write_text('export default (pi) => pi.on("project_trust", () => ({ trusted: "no" }));')
             args = ["--mode", "rpc", "--no-session", "--no-mcp", "--offline", *flags]
             if not ordinary:
-                args = ["--codey-worktree-trust", str(source) if inherit else "", *args]
+                args = ["--codey-worktree-trust", str(recorded_source or source) if inherit else "", *args]
             with subprocess.Popen([binary, *args], cwd=checkout, env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
                 frames = Queue()
@@ -123,6 +124,22 @@ def main(binary):
         run("independent extension veto", {}, response="accept", global_hook=True)
         if "--timeout" in sys.argv[2:]:
             run("timeout", {}, response="timeout")
+        old_source = source
+        source = root / "relocated"
+        old_source.rename(source)
+        git(source, "worktree", "repair", checkout)
+        run("stale source requests a new decision", {str(old_source): True},
+            recorded_source=old_source, response="decline")
+        run("stale source may be explicitly accepted", {str(old_source): True},
+            recorded_source=old_source, response="accept", expected=True)
+        run("missing source record does not inherit relocated trust", {str(source): True},
+            recorded_source=old_source, response="decline")
+        old_source.mkdir()
+        git(old_source, "init", "-q")
+        git(old_source, "commit", "-q", "--allow-empty", "-m", "Different repository")
+        run("replacement repository does not inherit old path trust", {str(old_source): True},
+            recorded_source=old_source, response="decline")
+        run("updated source record inherits the current decision", {str(source): True}, expected=True)
         registration = git(checkout, "rev-parse", "--absolute-git-dir").strip()
         (Path(registration) / "gitdir").write_text(str(source / ".git") + "\n")
         run("checkout registration mismatch", {str(source): True})
