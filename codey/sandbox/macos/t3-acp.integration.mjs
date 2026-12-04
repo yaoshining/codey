@@ -1,5 +1,6 @@
 // Run from packages/provider-acp-registry in the pinned T3 source checkout.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -26,6 +27,8 @@ import { probeAcpRegistryConfiguration } from "./src/server/probe.ts";
 import { deliverContextHandoffs, withInlineContext } from "./codey-context-handoff-fixture.ts";
 
 const [binary, cwd, mode, version] = process.argv.slice(2);
+const reviewCommand = { name: "review", description: "Review current changes, a local base branch or one local commit",
+	input: { hint: "[local branch] or --commit <full SHA>" } };
 const threadId = "thread:codey-acp-fixture";
 const selection = { instanceId: "acpRegistry", model: "fixture/fixture-think", options: [{ id: "thinking", value: "low" }] };
 const policy = { cwd, runtimeMode: "approval-required", interactionMode: "default" };
@@ -58,7 +61,7 @@ const probeSettings = Effect.gen(function* () {
 			new Set(["fixture/fixture-one", "fixture/fixture-think", alias]));
 		assert.ok(learned.get("fixture/fixture-think")?.some((option) =>
 			option.id === "thinking" && option.options?.some(({ id }) => id === "low")));
-		assert.deepEqual(slashCommands, []);
+		assert.deepEqual(slashCommands, [reviewCommand]);
 		assert.deepEqual(skills.map(({ name, path }) => [name, path]).sort(), [
 			["ego-browser", "acp://skill/ego-browser"], ["personal-notes", "acp://skill/personal-notes"],
 			["shared-notes", "acp://skill/shared-notes"], ["standard-notes", "acp://skill/standard-notes"],
@@ -175,6 +178,7 @@ const chat = Effect.gen(function* () {
 			Effect.repeat({ until: (value) => value._tag === "Some", times: 200, schedule: Schedule.spaced("25 millis") }),
 		);
 		assert.equal(commands._tag, "Some");
+		assert.ok(commands.value.slashCommands.some(({ name }) => name === "review"));
 		assert.deepEqual(commands.value.skills.map(({ name }) => name), [
 			"ego-browser", "personal-notes", "shared-notes", "standard-notes", "project-skills",
 		]);
@@ -254,7 +258,20 @@ const questions = localCommand((runtime) => Effect.gen(function* () {
 	console.log("PASS: pinned T3 Local ACP renders separate question items, returns explicit choice and custom answers, and receives mixed-batch rejection as text.");
 }));
 
-const scenario = mode === "question" ? questions : mode === "pending-chat" ? pendingChat : mode === "probe" || mode === "pending-probe"
+const review = localCommand((runtime) => Effect.gen(function* () {
+	const thread = yield* runtime.ensureThread({ threadId, modelSelection: selection, runtimePolicy: policy });
+	const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+	for (const [index, command] of ["/review", "/review main", `/review --commit ${head}`].entries()) {
+		assert.equal(yield* send(runtime, thread, command, index + 1, { expected: "Code review finished" }), "completed");
+	}
+	yield* sendHandoff(runtime, thread, "/review", 4, "HANDOFF_HISTORY_MARKER /review main",
+		{ expected: "Code review finished" });
+	yield* sendHandoff(runtime, thread, "Normal handoff chat", 5, "Quoted history: /review main",
+		{ expected: "STREAM_OK" });
+	console.log("PASS: pinned T3 Local ACP adapter delivered three slash commands, routed a handoff review and ignored review text in carried history.");
+}));
+
+const scenario = mode === "review" ? review : mode === "question" ? questions : mode === "pending-chat" ? pendingChat : mode === "probe" || mode === "pending-probe"
 	? settingsSnapshot.pipe(Effect.andThen(probeSettings)) : chat.pipe(Effect.andThen(handoff));
 await Effect.runPromise(scenario
 	.pipe(Effect.timeout("210 seconds")));

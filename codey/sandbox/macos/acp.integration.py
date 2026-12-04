@@ -17,6 +17,8 @@ Model, Rpc = fixtures["Model"], fixtures["Rpc"]
 args = ["acp", "--sandbox=workspace-write"]
 alias = "litellm/openai/gpt-6.2-sol"
 sub_provider_key = "com.github.yaoshining.codey/subProvider"
+review_command = {"name": "review", "description": "Review current changes, a local base branch or one local commit",
+                  "input": {"hint": "[local branch] or --commit <full SHA>"}}
 pending_skill = {"name": "$ego-browser", "description": "External personal skill · approval required before use"}
 
 
@@ -358,6 +360,7 @@ def run(binary, t3_fixture=None):
                 probe.request("session/set_config_option", sessionId=sid, configId="model", value="fixture/fixture-think")
                 probe.request("session/set_config_option", sessionId=sid, configId="thinking", value="low")
                 probe.request("session/prompt", sessionId=sid, prompt=[{"type": "text", "text": "boundary fixture"}], succeeds=False)
+                probe.request("session/prompt", sessionId=sid, prompt=[{"type": "text", "text": "/review"}], succeeds=False)
                 probe.request("session/load", sessionId=sid, **setup, succeeds=False)
                 probe.request("terminal/create", command="/bin/sh", succeeds=False)
                 probe.request("session/new", **{**setup, "mcpServers": [{"command": "/bin/sh", "args": ["-c", command]}]}, succeeds=False)
@@ -372,6 +375,7 @@ def run(binary, t3_fixture=None):
                     {"name": "$personal-notes", "description": "Personal fixture"},
                     {"name": "$shared-notes", "description": "Internal linked fixture"},
                     {"name": "$standard-notes", "description": "Standard personal fixture"},
+                    review_command,
                 ]}], notices
             if directory != str(workspace):
                 with Acp(binary, args, directory, env) as standard:
@@ -405,7 +409,7 @@ def run(binary, t3_fixture=None):
             assert len(result["configOptions"][0]["options"]) == 3
             catalog = acp.until(lambda frame: frame.get("params", {}).get("update", {}).get("sessionUpdate") == "available_commands_update")
             assert {item["name"] for item in catalog["params"]["update"]["availableCommands"]} == {
-                "$ego-browser", "$personal-notes", "$shared-notes", "$standard-notes", "$project-skills"
+                "$ego-browser", "$personal-notes", "$shared-notes", "$standard-notes", "$project-skills", "review"
             }
             model = acp.request("session/set_config_option", sessionId=session_id, configId="model", value="fixture/fixture-think")
             thinking = model["configOptions"][1]["options"]
@@ -553,8 +557,124 @@ def run(binary, t3_fixture=None):
         server.shutdown()
 
 
+def run_review(binary, t3_fixture=None):
+    with tempfile.TemporaryDirectory(prefix="codey-acp-review-") as temp, ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+        root = Path(temp).resolve()
+        home, workspace = root / "home", root / "workspace"
+        workspace.mkdir()
+        agent = home / ".codey/agent"
+        agent.mkdir(parents=True)
+        env = {"HOME": str(home), "PATH": os.environ["PATH"], "PI_SKIP_VERSION_CHECK": "1"}
+        (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
+            "api": "openai-completions", "apiKey": "review-fixture-key",
+            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "models": [{"id": "fixture-one"},
+                {"id": "fixture-think", "reasoning": True, "compat": {"supportsReasoningEffort": True}}],
+        }}}))
+        (agent / "settings.json").write_text(json.dumps({"defaultProvider": "fixture", "defaultModel": "fixture-one"}))
+        Thread(target=server.serve_forever, daemon=True).start()
+
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+                                           cwd=workspace, env=env, text=True).strip()
+
+        def put(name, value):
+            (workspace / name).write_text(value + "\n")
+
+        git("init", "-qb", "main")
+        put(".gitignore", "ignore.txt")
+        put("edit.txt", "ORIGINAL")
+        git("add", ".")
+        git("commit", "-qm", "Initial")
+        git("checkout", "-qb", "topic")
+        put("target.txt", "TARGET_COMMIT")
+        git("add", "target.txt")
+        git("commit", "-qm", "Target change")
+        target = git("rev-parse", "HEAD")
+        put("later.txt", "LATER_COMMIT")
+        git("add", "later.txt")
+        git("commit", "-qm", "Adjacent change")
+
+        with Acp(binary, args, workspace, env) as acp:
+            acp.initialize()
+            sid = acp.request("session/new", cwd=str(workspace), mcpServers=[])["sessionId"]
+            menu = acp.until(lambda frame: frame.get("params", {}).get("update", {}).get("sessionUpdate") == "available_commands_update")
+            assert review_command in menu["params"]["update"]["availableCommands"]
+
+            def turn(text, *, succeeds=True):
+                start = len(acp.seen)
+                result = acp.request("session/prompt", sessionId=sid, prompt=[{"type": "text", "text": text}], succeeds=succeeds)
+                if not succeeds:
+                    return result
+                assert result["stopReason"] == "end_turn", result
+                return "".join(frame.get("params", {}).get("update", {}).get("content", {}).get("text", "")
+                               for frame in acp.seen[start:])
+
+            before = len(Model.requests)
+            assert "No changes to review." in turn("/review")
+            assert turn("/review --commit short", succeeds=False)["code"] == -32602
+            missing = turn("/review missing-branch")
+            assert "The requested local base branch does not exist." in missing, missing
+            assert len(Model.requests) == before
+            put("edit.txt", "STAGED_EDIT")
+            git("add", "edit.txt")
+            put("edit.txt", "WORKTREE_EDIT")
+            put("new.txt", "UNTRACKED")
+            put("ignore.txt", "IGNORED_MARKER")
+            index = workspace / ".git/index"
+            before_index = index.read_bytes()
+            before_files = {path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()}
+            dirty = ("STAGED_EDIT", "WORKTREE_EDIT", "UNTRACKED")
+            committed = ("TARGET_COMMIT", "LATER_COMMIT")
+            for command, included, excluded in [
+                ("/review", dirty, committed),
+                ("/review main", committed, dirty),
+                (f"/review --commit {target}", committed[:1], (*dirty, *committed[1:])),
+            ]:
+                before = len(Model.requests)
+                reply = turn(command)
+                assert reply.startswith(">> Code review started:") and reply.endswith("<< Code review finished >>"), reply
+                assert "STREAM_OK" in reply and len(Model.requests) == before + 1, reply
+                request = Model.requests[-1]
+                prompt = str(request["messages"])
+                assert not request.get("tools"), request
+                assert all(marker in prompt for marker in included), prompt
+                assert all(marker not in prompt for marker in (*excluded, "IGNORED_MARKER")), prompt
+
+            put("slow.txt", "slow fixture")
+            acp.next_id += 1
+            request_id = acp.next_id
+            acp.send({"jsonrpc": "2.0", "id": request_id, "method": "session/prompt",
+                      "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "/review"}]}})
+            acp.until(lambda frame: "SLOW_STARTED" in frame.get("params", {}).get("update", {}).get("content", {}).get("text", ""))
+            acp.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+            assert acp.until(lambda frame: frame.get("id") == request_id)["result"]["stopReason"] == "cancelled"
+            assert str(acp.seen[-2]["params"]["update"]["content"]["text"]).endswith("<< Code review finished >>")
+            Model.release.set()
+            (workspace / "slow.txt").unlink()
+            assert "STREAM_OK" in turn("Continue with ordinary chat")
+            normal = str(Model.requests[-1]["messages"])
+            assert not any(marker in normal for marker in (*dirty, *committed, "SLOW_STARTED", "Code review started"))
+            assert {path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()} == before_files
+            assert index.read_bytes() == before_index
+        if t3_fixture:
+            before = len(Model.requests)
+            subprocess.run(["node", t3_fixture, binary, str(workspace), "review"], check=True, env=env, timeout=140)
+            requests = Model.requests[before:]
+            assert len(requests) == 5, requests
+            for request, included in zip(requests[:4], ("UNTRACKED", "TARGET_COMMIT", "LATER_COMMIT", "UNTRACKED"), strict=True):
+                assert not request.get("tools") and included in str(request["messages"]), request
+                assert "HANDOFF_HISTORY_MARKER" not in str(request["messages"]), request
+            assert requests[-1].get("tools") and "Normal handoff chat" in str(requests[-1]["messages"])
+            assert index.read_bytes() == before_index
+        server.shutdown()
+    print("PASS: installed Seatbelt ACP review scopes, no model tools, cancellation, unmodified files and index.", flush=True)
+
+
 if __name__ == "__main__":
     executable = str(Path(sys.argv[1]).absolute())
-    if sys.argv[2:] != ["--permissions-only"]:
-        run(executable, *sys.argv[2:])
-    run_permissions(executable)
+    if sys.argv[2:3] == ["--review-only"]:
+        run_review(executable, *sys.argv[3:])
+    else:
+        if sys.argv[2:] != ["--permissions-only"]:
+            run(executable, *sys.argv[2:])
+        run_permissions(executable)
