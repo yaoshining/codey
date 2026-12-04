@@ -10,7 +10,7 @@ import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs"
 import { codeyVersion } from "../../version.mjs";
 import { discoverSkills, loadSkill, projectSkillsCommand } from "./acp-skills.mjs";
 import { readFrames } from "./jsonl.mjs";
-import { nativePlanSession, parseNativePlan, runNativePlan } from "./plan.mjs";
+import { nativePlanSession, parseNativePlan, planDialogueMessage, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
 import { missingReviewAncestor, missingReviewBranch, unsupportedReviewCheckout } from "./review-git.mjs";
 import { appendReviewDelta, parseSandboxReview, reviewScope, streamReview } from "./review.mjs";
@@ -317,7 +317,12 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	}
 
 	function replay() {
-		for (const message of active.session.messages) {
+		const { session, plan } = active;
+		const messages = plan ? session.sessionManager.getBranch().flatMap((entry) => {
+			const message = entry.type === "message" ? entry.message : planDialogueMessage(entry);
+			return message ? [message] : [];
+		}) : session.messages;
+		for (const message of messages) {
 			if (message.role !== "user" && message.role !== "assistant") continue;
 			const chunks = typeof message.content === "string" ? [textContent(message.content)] : message.content;
 			for (const content of chunks) {

@@ -14,6 +14,15 @@ export function parseNativePlan(message) {
 	return match && (match[1] ?? "");
 }
 
+/** Read a saved Plan dialogue message for model history or client replay. */
+export function planDialogueMessage(entry) {
+	if (entry.type !== "custom" || entry.customType !== dialogueType) return;
+	const { role, content, timestamp, waiting } = entry.data ?? {};
+	if ((role !== "user" && role !== "assistant") || typeof content !== "string" ||
+		content.length > planTextLimit || !Number.isFinite(timestamp)) return;
+	return { role, content, timestamp, waiting };
+}
+
 export function nativePlanSession(manager, { restore = true } = {}) {
 	const branch = restore ? manager.getBranch() : [];
 	const index = branch.findLastIndex((entry) => entry.type === "custom" && entry.customType === stateType);
@@ -25,9 +34,9 @@ export function nativePlanSession(manager, { restore = true } = {}) {
 	if (active) {
 		let user;
 		for (const entry of branch.slice(index + 1)) {
-			if (entry.type !== "custom" || entry.customType !== dialogueType) continue;
-			const { role, content, timestamp, waiting } = entry.data ?? {};
-			if (typeof content !== "string" || content.length > planTextLimit || !Number.isFinite(timestamp)) continue;
+			const dialogue = planDialogueMessage(entry);
+			if (!dialogue) continue;
+			const { role, content, timestamp, waiting } = dialogue;
 			if (role === "user") {
 				user = { role, content, timestamp };
 				lastPlan = undefined;

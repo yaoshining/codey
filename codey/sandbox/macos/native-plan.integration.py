@@ -507,8 +507,16 @@ def run_acp(binary):
             prompt(legacy, legacy_sid, "/plan", succeeds=False)
         with Acp(binary, flags, project, env) as reopened:
             reopened.request("initialize", protocolVersion=1, clientCapabilities=capabilities)
+            count = len(Model.requests)
             reopened.request("session/load", sessionId=sid, **setup)
-            assert "restored in Plan" in str(reopened.seen)
+            replay = [frame["params"]["update"] for frame in reopened.seen
+                      if frame.get("method") == "session/update"]
+            assert any(update["sessionUpdate"] == "user_message_chunk" and
+                       update["content"]["text"] == "inspect fixture" for update in replay)
+            assert any(update["sessionUpdate"] == "agent_message_chunk" and
+                       update["content"]["text"] == "PLAN_WITH_INSPECTION" for update in replay)
+            assert "restored in Plan" in str(replay)
+            assert len(Model.requests) == count
             prompt(reopened, sid, "Still planning", "PLAN_STILL_READ_ONLY")
             prompt(reopened, sid, "inspect fixture", "PLAN_WITH_INSPECTION")
             count = len(Model.requests)
