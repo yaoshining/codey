@@ -256,7 +256,7 @@ async function launch() {
 			});
 		};
 		return { workspace, runtime, model, newSession, defaultThinkingLevel, managedProviders,
-			...(acp ? { runProjectSkill: initial.executeReadOnly ?? initial.execute } : {}),
+			...(acp ? { runProjectSkill: initial.executeReadOnly ?? initial.execute, sandbox: initial } : {}),
 			createSession: (manager, currentModel, permission, presentQuestion) => newSession(workspace, permission ? {
 				execute: (name, args, signal) => {
 					// Bash stays read-only in both modes, including any surviving child process.

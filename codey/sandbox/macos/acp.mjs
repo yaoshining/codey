@@ -4,10 +4,13 @@ import { randomUUID } from "node:crypto";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { DEFAULT_THINKING_LEVEL } from "../../../packages/coding-agent/src/core/defaults.ts";
 import { customQuestionAnswer, questionAsText } from "../../extensions/ask-user.mjs";
+import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { codeyVersion } from "../../version.mjs";
 import { discoverSkills, loadSkill, projectSkillsCommand } from "./acp-skills.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
+import { missingReviewAncestor, missingReviewBranch, unsupportedReviewCheckout } from "./review-git.mjs";
+import { appendReviewDelta, parseSandboxReview, reviewScope, streamReview } from "./review.mjs";
 import { SandboxRpcResumeError, sandboxAcpSessions } from "./rpc-sessions.mjs";
 
 const maxFrame = 256 * 1024;
@@ -36,6 +39,11 @@ const permissionCapability = "com.github.yaoshining.codey/sessionPermissions";
 const setPermissionMode = "_" + permissionCapability + "/setMode";
 const supervised = "approval-required";
 const autoAccept = "auto-accept-edits";
+const reviewCommand = {
+	name: "review",
+	description: "Review current changes, a local base branch or one local commit",
+	input: { hint: "[local branch] or --commit <full SHA>" },
+};
 
 function modelCatalog(models, managedProviders, defaultThinking) {
 	return models.map((model) => {
@@ -175,7 +183,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	let isT3 = false;
 	let closing = false;
 	let discovery;
-	let workspace, runtime, model, createSession, open, managedProviders, defaultThinkingLevel, runProjectSkill;
+	let workspace, runtime, model, createSession, open, managedProviders, defaultThinkingLevel, runProjectSkill, sandbox;
 	let userSkills = [];
 	let skippedUserSkills = new Map();
 	let active;
@@ -340,20 +348,65 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		if (!turn || turn.cancelled) return;
 		turn.cancelled = true;
 		turn.skills.abort();
-		void active.session.abort().catch(() => {});
+		if (!turn.review) void active.session.abort().catch(() => {});
+	}
+
+	async function reviewChanges({ base, commit }, model) {
+		const id = active.id;
+		const controller = new AbortController();
+		const current = { cancelled: false, skills: controller, review: true };
+		turn = current;
+		const emit = (text) => update(id, { sessionUpdate: "agent_message_chunk", content: textContent(text) });
+		let report = "";
+		emit(`>> Code review started: ${reviewScope(base, commit)} <<\n\n`);
+		try {
+			const { notice } = await streamReview({
+				sandbox, runtime, model, signal: controller.signal, base, commit,
+				onDelta(delta) {
+					const next = appendReviewDelta(report, delta);
+					const text = next.slice(report.length).replace(/\0$/, "");
+					report = next;
+					if (text) emit(text);
+					return Boolean(text);
+				},
+			});
+			if (report.endsWith("\0")) emit("\n\n[Review output truncated]");
+			if (notice) emit(`\n\n${notice}`);
+		} catch (error) {
+			if (current.cancelled) emit("\n\nCode review canceled.");
+			else {
+				const message = error?.message;
+				const reason = ["The model request failed.", unsupportedReviewCheckout, missingReviewBranch,
+					missingReviewAncestor, missingReviewCommit, mergeReviewCommit].includes(message)
+					? message : "Could not collect or review changes within the sandbox limits.";
+				emit(`\n\n${reason}`);
+			}
+		} finally {
+			emit("\n\n<< Code review finished >>");
+			turn = undefined;
+		}
+		return { stopReason: current.cancelled ? "cancelled" : "end_turn" };
 	}
 
 	async function prompt(params) {
 		const session = checkedSession(params);
 		const parts = promptParts(params.prompt);
 		let text = parts.join("\n");
-		if (!text.trim() || /^[\s]*[!/]/.test(text) || text.includes("\0")) {
-			throw new RequestError("Send a text prompt. Slash commands and manual shell commands are unavailable.");
+		let review;
+		if (/^\s*\/review(?:\s|$)/.test(text)) {
+			if (parts.length !== 1 || params.prompt[0].type !== "text" || /[\r\n\0]/.test(text.trim())) {
+				throw new RequestError("Send /review in one text block, without attachments.");
+			}
+			try { review = parseSandboxReview(text, { allowCommit: true }); }
+			catch (error) { throw new RequestError(error.message); }
+		} else if (!text.trim() || /^[\s]*[!/]/.test(text) || text.includes("\0")) {
+			throw new RequestError("Send a text prompt or /review. Other slash commands and manual shell commands are unavailable.");
 		}
-		const selection = skillSelection(params.prompt, parts, isT3);
 		if (!session.model || !runtime.hasConfiguredAuth(session.model.provider)) {
 			throw new RequestError("Select a configured model or sign in with /login in ordinary Codey.", -32000);
 		}
+		if (review) return reviewChanges(review, session.model);
+		const selection = skillSelection(params.prompt, parts, isT3);
 		const current = { cancelled: false, skills: new AbortController() };
 		turn = current;
 		const id = active.id;
@@ -449,7 +502,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				const catalog = modelCatalog(prepared.runtime.getAvailableSnapshot(), prepared.managedProviders, prepared.defaultThinkingLevel);
 				discovery = setupDiscovery(catalog, prepared.model);
 			} else {
-				({ workspace, runtime, model, createSession, managedProviders, defaultThinkingLevel, runProjectSkill } = prepared);
+				({ workspace, runtime, model, createSession, managedProviders, defaultThinkingLevel, runProjectSkill, sandbox } = prepared);
 				open = sandboxAcpSessions(home, workspace, permissionCeiling !== undefined);
 			}
 			return {
@@ -539,6 +592,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				write({ id, result });
 				if (method !== "session/new" && method !== "session/load") return;
 				const availableCommands = userSkills.map(({ name, description }) => ({ name: `$${name}`, description }));
+				availableCommands.push(reviewCommand);
 				if (!discovery) availableCommands.push({
 					name: `$${projectSkillsCommand}`, description: "List skills in the current Codey sandbox workspace",
 				});

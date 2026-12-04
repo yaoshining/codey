@@ -65,7 +65,7 @@ Ctrl+C 中止当前规划请求，并保持只读状态。`/plan cancel` 丢弃�
 | `/review origin/main` | 使用本地已存在的 `origin/main` 引用，审查已提交改动 |
 | `/review --commit <完整 SHA>` | 指定提交相对于其父提交的改动。根提交与空树比较。 |
 
-普通终端和 macOS 沙箱终端支持单提交审查。提供本地非合并提交的完整 40 位 SHA。该模式只读取 Git 对象，忽略工作区和索引中的改动。原生 Auto RPC 客户端可在 `get_state.codeyCommitReviewVersion` 为 `1` 时使用同一语法。ACP 暂不支持。
+普通终端和 macOS 沙箱终端支持单提交审查。提供本地非合并提交的完整 40 位 SHA。该模式只读取 Git 对象，忽略工作区和索引中的改动。原生 Auto RPC 客户端可在 `get_state.codeyCommitReviewVersion` 为 `1` 时使用同一语法。macOS 沙箱 Local ACP 也支持同一语法。
 
 审查开始与结束标记出现在对话区。它将一次有界的 diff 交给所选模型，按优先级汇报问题和文件行号。它不写审查文件、工作树或索引。在线模型可能收到未发布代码并产生费用。输入上限为 64 KiB 和 100 个未跟踪文件，过大时请缩小范围。终端中可以按 Esc 或当前配置的中断键取消。 [审查详情](../../codey/README.md#review-changes)
 
@@ -106,6 +106,8 @@ codey worktree delete <id>
 在运行 T3 服务的 Mac 上，添加 **ACP Provider → Local command**。在 **Executable** 填 `codey` 的绝对路径，例如 `/Users/yourname/.local/bin/codey`。在 **Arguments** 中分两行填 `acp` 和 `--sandbox=workspace-write`。先在普通 Codey 用 `/login` 配好模型，再回 T3 新建一条使用此 ACP provider 的空白聊天。T3 服务的 PATH 需要包含 Node.js。
 
 Codey 通过 stdio 协商 ACP v1，支持文本流、模型和推理档位、停止对话以及在同一工作目录恢复。ACP 会话与 Pi RPC 和普通 Codey 会话分开保存。使用相同的 provider 和工作目录重新打开已建立的 ACP 聊天即可续接。
+
+在项目聊天发一条单独的 `/review`、`/review <本地分支>` 或 `/review --commit <完整 SHA>` 可启动对应范围的只读审查，结果流式显示。审查不带聊天历史或可调用工具，也不生成项目文件。设置页的探测只展示命令信息，不能审查；交互范围选择菜单仍在终端使用。
 
 **Permissions 菜单尚未接线。** T3 Beta 0.1.13 的 Local command adapter 不会把主界面的四档选择发送给 Codey。原有 `--sandbox=workspace-write` 启动参数下，即使界面显示 Supervised，工具仍可编辑工作区内允许写入的文件。如果需要固定只读，另建一条使用 `acp` 和 `--sandbox=read-only` 的 Local command 配置，再新建聊天。Codey 按启动配置执行，工具网络始终关闭。[ACP 权限选项](Sandbox.md#acp-权限)
 

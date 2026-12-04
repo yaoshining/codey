@@ -18,7 +18,7 @@ codey --sandbox workspace-write --workspace /path/to/task
 
 在本地仓库或已注册的 Git linked worktree 根目录运行沙箱，输入 `/review` 可流式审查当前工作树的暂存、未暂存和未忽略的未跟踪文本改动。审查使用项目的忽略规则和共享 Git 目录中的 `info/exclude`。只读 Git worker 使用当前工作树的 HEAD 和索引，模型经宿主收取有大小限制的补丁，审查轮没有工具。结果直接显示在当前对话，Ctrl+C 可中止并继续输入。`/review main` 只审查从本地 `main` 与当前 HEAD 的共同祖先到 HEAD 的已提交改动。此模式忽略暂存、未暂存和未跟踪文件，只接受本地分支名。受保护文件、符号链接和非文本改动不受支持。请把其他敏感资料放在工作区外。普通模式 `/review` 仍支持原有范围。
 
-在沙箱终端运行 `/review --commit <完整 SHA>`，只比较该本地非合并提交和它的父提交。根提交与空树比较。需要完整 40 位 SHA，父提交缺失时会停止。原生 Auto RPC 客户端可在 `get_state.codeyCommitReviewVersion` 为 `1` 时使用同一语法。ACP 暂不支持。
+在沙箱终端运行 `/review --commit <完整 SHA>`，只比较该本地非合并提交和它的父提交。根提交与空树比较。需要完整 40 位 SHA，父提交缺失时会停止。原生 Auto RPC 客户端可在 `get_state.codeyCommitReviewVersion` 为 `1` 时使用同一语法。macOS 沙箱 Local ACP 也支持同一语法。
 
 ### 终端只读 Plan
 
