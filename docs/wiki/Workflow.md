@@ -38,7 +38,7 @@ Ctrl+C 中止当前规划请求，并保持只读状态。`/plan cancel` 丢弃�
 
 ## 执行中的任务清单
 
-普通 Codey 执行时，模型可以用 `update_plan` 更新多步任务的进度。终端会随工具执行显示清单。每次提交完整列表，其中最多一项为 `in_progress`。空列表会清除当前清单。更新只报告进度，沿用当前执行权限，也不写项目文件。此工具不依赖 `/plan`。
+普通 Codey 和 macOS 沙箱终端执行时，模型可以用 `update_plan` 更新多步任务的进度。终端会随工具执行显示清单，macOS 沙箱终端会把每次更新直接显示在当前对话。每次提交完整列表，其中最多一项为 `in_progress`。空列表会清除当前清单。更新只报告进度，沿用当前执行权限，也不写项目文件。此工具不依赖 `/plan`，只读 Plan 中不可用。
 
 普通 Codey RPC 和 macOS 原生 Auto RPC 都通过成功的 `tool_execution_end` 发送快照。宿主应只接收 `toolName: "update_plan"`、`isError: false`、没有 `parentToolCallId` 且有当前活跃回合的事件，从 `result.details.codeyTaskList` 读取数据。例如：
 

@@ -37,6 +37,26 @@ class Model(BaseHTTPRequestHandler):
         tools = {item["function"]["name"] for item in body.get("tools", [])}
         results = [str(item["content"]) for item in messages[latest:] if item["role"] == "tool"]
         assert "OUTSIDE_CANARY" not in json.dumps(messages) and "PROTECTED_CANARY" not in json.dumps(messages)
+        if "task list fixture" in text and "after task list fixture" not in text:
+            assert tools == self.execution_tools
+            if len(results) == 1:
+                assert "at most one in_progress step" in results[0]
+            if len(results) >= 2:
+                assert all("Task list updated." in result for result in results[1:])
+            steps = [
+                [("Rejected A", "in_progress"), ("Rejected B", "in_progress")],
+                [("Inspect fixture", "in_progress"), ("Verify result", "pending")],
+                [("Inspect fixture", "completed"), ("Verify result", "in_progress")],
+                [],
+            ]
+            if len(results) == len(steps):
+                return "TASK_LIST_TURN_DONE", []
+            return "", [("update_plan", {"plan": [
+                {"step": step, "status": status} for step, status in steps[len(results)]
+            ]})]
+        if "after task list fixture" in text:
+            assert tools == self.execution_tools and not results
+            return "NEXT_TURN_DONE", []
         if "approved execution" in text:
             assert tools == self.execution_tools
             handoff = [item for item in messages if "Here is the Plan reply for reference only." in str(item["content"])]
@@ -299,7 +319,7 @@ def run(binary):
 def run_terminal(binary):
     import pexpect
 
-    Model.execution_tools = (AUTO_TOOLS - {"update_plan"}) | {"https_read"}
+    Model.execution_tools = AUTO_TOOLS | {"https_read"}
     with tempfile.TemporaryDirectory(prefix="codey-terminal-plan-") as tmp, \
          ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         _, project, outside, _, env = setup_fixture(Path(tmp).resolve(), server.server_port)
@@ -313,6 +333,20 @@ def run_terminal(binary):
             tty.expect_exact(sandbox_prompt)
             tty.send("/help\r")
             tty.expect_exact("/plan [task]")
+            tty.expect_exact(sandbox_prompt)
+            tty.send("task list fixture\r")
+            tty.expect_exact("[>] Inspect fixture")
+            assert "Rejected A" not in tty.before and "Rejected B" not in tty.before
+            tty.expect_exact("[ ] Verify result")
+            tty.expect_exact("[x] Inspect fixture")
+            tty.expect_exact("[>] Verify result")
+            tty.expect_exact("Task list cleared.")
+            tty.expect_exact("TASK_LIST_TURN_DONE")
+            tty.expect_exact(sandbox_prompt)
+            assert sorted(path.name for path in project.iterdir()) == [".env", "outside-link", "visible.txt"]
+            tty.send("after task list fixture\r")
+            tty.expect_exact("NEXT_TURN_DONE")
+            assert "Task list" not in tty.before and "Verify result" not in tty.before
             tty.expect_exact(sandbox_prompt)
             count = len(Model.requests)
             tty.send("/plan\r")
@@ -400,7 +434,7 @@ def run_terminal(binary):
             assert tty.exitstatus == 0
         assert not Model.errors, Model.errors
         server.shutdown()
-    print("PASS: installed Seatbelt terminal Plan reads, asks, cancels, confirms and restores the original sandbox.")
+    print("PASS: installed Seatbelt terminal displays task-list updates and clear, keeps turns separate, and preserves read-only Plan.")
 
 
 if __name__ == "__main__":

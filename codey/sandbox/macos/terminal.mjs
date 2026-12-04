@@ -14,7 +14,7 @@ import { serializeJsonLine } from "../../../packages/coding-agent/src/modes/rpc/
 import { styleInfo, styleReviewMarker } from "../../branding.mjs";
 import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.mjs";
 import { askUserTool } from "../../extensions/ask-user.mjs";
-import { taskListTool } from "../../extensions/task-list.mjs";
+import { taskListLines, taskListTool } from "../../extensions/task-list.mjs";
 import { runSandboxAcp } from "./acp.mjs";
 import { manageSkillTrust } from "./acp-skills.mjs";
 import { hostModel } from "./host-model.mjs";
@@ -302,6 +302,7 @@ async function launch() {
 			let handoff;
 			const { session } = await newSession(cwd, sandbox, sessionManager, model, [
 				httpsReadTool(terminalApproval(input, cwd, closed.signal), projectDomains(home, cwd).has),
+				taskListTool,
 			], ask, undefined, () => true, () => handoff);
 			async function prompt(text) {
 				const pending = plan.pendingHandoff();
@@ -372,6 +373,13 @@ async function readCommands(state, home, runtime, model, input, createSession, a
 		}
 	});
 	function onEvent(event) {
+		if (event.type === "tool_execution_end" && event.toolName === taskListTool.name &&
+			!event.isError && event.parentToolCallId === undefined && !active?.signal.aborted) {
+			const snapshot = event.result.details?.codeyTaskList;
+			if (snapshot?.version === 1) {
+				console.log(["Task list", ...taskListLines(snapshot)].join("\n"));
+			}
+		}
 		if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
 			process.stdout.write(display(event.assistantMessageEvent.delta));
 		}
