@@ -174,7 +174,7 @@ function send(runtime, providerThread, text, ordinal, { interrupt = false, expec
 		});
 		const result = yield* Fiber.await(terminal);
 		assert.equal(result._tag, "Success", JSON.stringify(result));
-		if (expected) assert.ok(displayed, `T3 did not receive ${expected}`);
+		if (expected) assert.ok(displayed, `Local ACP adapter did not receive ${expected} on turn ${ordinal}`);
 		return result.value.value?.status;
 	});
 }

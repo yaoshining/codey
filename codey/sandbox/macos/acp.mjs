@@ -25,7 +25,7 @@ const t3RequestStart = "\n</t3_code_instructions>\n\n<user_request>\n";
 const t3RequestEnd = "\n</user_request>";
 const t3HandoffSeparator = "\n\nUser message:\n";
 const t3HandoffHeader = /^Context handoff \((?:full_thread_summary|delta_since_target_last_seen|merge_back \/ fork_delta_summary|checkpoint_summary|manual_context)\):\n/;
-const t3HandoffCoverage = /^(?:Provider context handoff\. Thread: [^\n]+\. Covered app runs: \d+-\d+\.\nSource item range: [^\n]+ through [^\n]+\.\n|From thread [^\n]+, runs \d+-\d+\. Recover history with t3_thread_read,)/;
+const t3HandoffCoverage = /^(?:(?:Provider|Y3 Code provider) context handoff\. Thread: [^\n]+\. Covered app runs: \d+-\d+\.\nSource item range: [^\n]+ through [^\n]+\.\n|From thread [^\n]+, runs \d+-\d+\. Recover history with t3_thread_read,)/;
 const t3CondensedHandoff = /^Context handoff \((?:(?:full_thread_summary|delta_since_target_last_seen|fork_delta_summary|checkpoint_summary|manual_context)(?:, |(?=\))))+\)\. \d+ handoff records; detailed coverage references omitted\. Recover an omitted item only when the request needs it, /;
 
 class RequestError extends Error {
