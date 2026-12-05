@@ -28,7 +28,7 @@ import { deliverContextHandoffs, withInlineContext } from "./codey-context-hando
 
 const [binary, cwd, mode, version] = process.argv.slice(2);
 const reviewCommand = { name: "review", description: "Review current changes, a local base branch or one local commit",
-	input: { hint: "[local branch] or --commit <full SHA>" } };
+	input: { hint: "[local branch], --commit <full SHA>, or --interactive" } };
 const threadId = "thread:codey-acp-fixture";
 const selection = { instanceId: "acpRegistry", model: "fixture/fixture-think", options: [{ id: "thinking", value: "low" }] };
 const policy = { cwd, runtimeMode: "approval-required", interactionMode: "default" };
@@ -129,23 +129,31 @@ function localCommand(fn, initialNativeThreadId) {
 	}).pipe(Effect.scoped, Effect.provide(layer));
 }
 
-function send(runtime, providerThread, text, ordinal, { interrupt = false, expected, inlineContextLength, reply, taskLists } = {}) {
+function send(runtime, providerThread, text, ordinal, { interrupt = false, expected, inlineContextLength, reply, taskLists, reviewMenu } = {}) {
 	return Effect.gen(function* () {
 		let turnId;
 		let displayed = false;
 		const terminal = yield* runtime.events.pipe(Stream.tap((event) => Effect.gen(function* () {
 			displayed ||= expected !== undefined && JSON.stringify(event).includes(expected);
 			if (taskLists && event.type === "plan.updated" && event.plan.kind === "todo_list") taskLists.push(event.plan);
-			if (reply && event.type === "turn_item.updated" && event.turnItem.type === "user_input_request" &&
+			if ((reply || reviewMenu) && event.type === "turn_item.updated" && event.turnItem.type === "user_input_request" &&
 				event.turnItem.status === "waiting") {
 				const answer = reply;
 				reply = undefined;
 				const item = event.turnItem;
 				assert.equal(item.questions.length, 1);
 				const [question] = item.questions;
-				assert.equal(question.question, "Which output format?");
-				assert.ok(question.options.some(({ label, description }) => label === "Markdown [Recommended]" && description === "Readable text"));
-				assert.notEqual(question.allowCustomAnswer, false);
+				if (reviewMenu) {
+					reviewMenu = false;
+					assert.equal(question.question, "Review scope");
+					assert.deepEqual(question.options.map(({ label }) => label), [
+						"Current changes", "Compare with a local branch", "Review one local commit",
+					]);
+				} else {
+					assert.equal(question.question, "Which output format?");
+					assert.ok(question.options.some(({ label, description }) => label === "Markdown [Recommended]" && description === "Readable text"));
+					assert.notEqual(question.allowCustomAnswer, false);
+				}
 				yield* runtime.respondToRuntimeRequest({ requestId: item.requestId, answers: { [question.id]: answer } }).pipe(Effect.forkScoped);
 			}
 			if (event.providerTurn?.id && event.providerTurn.ordinal === ordinal) turnId = event.providerTurn.id;
@@ -166,7 +174,7 @@ function send(runtime, providerThread, text, ordinal, { interrupt = false, expec
 		});
 		const result = yield* Fiber.await(terminal);
 		assert.equal(result._tag, "Success", JSON.stringify(result));
-		if (expected) assert.ok(displayed, `T3 did not receive ${expected}`);
+		if (expected) assert.ok(displayed, `Local ACP adapter did not receive ${expected} on turn ${ordinal}`);
 		return result.value.value?.status;
 	});
 }
@@ -269,7 +277,9 @@ const review = localCommand((runtime) => Effect.gen(function* () {
 		{ expected: "Code review finished" });
 	yield* sendHandoff(runtime, thread, "Normal handoff chat", 5, "Quoted history: /review main",
 		{ expected: "STREAM_OK" });
-	console.log("PASS: pinned T3 Local ACP adapter delivered three slash commands, routed a handoff review and ignored review text in carried history.");
+	assert.equal(yield* send(runtime, thread, "/review --interactive", 6,
+		{ reviewMenu: true, reply: "0", expected: "Code review finished" }), "completed");
+	console.log("PASS: pinned Y3 Local ACP adapter delivered all review scopes, a handoff review, and the interactive scope form.");
 }));
 
 const taskList = localCommand((runtime) => Effect.gen(function* () {

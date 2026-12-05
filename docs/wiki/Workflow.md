@@ -68,7 +68,7 @@ macOS 沙箱 Local ACP 通过 ACP v1 的 `session/update` 发送执行中的完�
 | 命令 | 范围 |
 | --- | --- |
 | `/review` | 暂存、未暂存及 Git 未忽略的未跟踪文件 |
-| `/review --interactive` | 普通终端或 macOS 沙箱终端中选择审查范围。最多列出 20 个本地分支或 HEAD 的近期非合并提交，也可手动输入。取消不会开始审查。 |
+| `/review --interactive` | 在普通终端、macOS 沙箱终端或支持 ACP 表单的 Local ACP 客户端中选择审查范围。最多列出 20 个本地分支或 HEAD 的近期非合并提交，也可手动输入。取消不会开始审查。 |
 | `/review main` | 本地 `main` 和 HEAD 的共同祖先到 HEAD 的已提交改动 |
 | `/review origin/main` | 使用本地已存在的 `origin/main` 引用，审查已提交改动 |
 | `/review --commit <完整 SHA>` | 指定提交相对于其父提交的改动。根提交与空树比较。 |
@@ -115,7 +115,7 @@ codey worktree delete <id>
 
 Codey 通过 stdio 协商 ACP v1，支持文本流、模型和推理档位、停止对话以及在同一工作目录恢复。ACP 会话与 Pi RPC 和普通 Codey 会话分开保存。使用相同的 provider 和工作目录重新打开已建立的 ACP 聊天即可续接。
 
-在项目聊天发一条单独的 `/review`、`/review <本地分支>` 或 `/review --commit <完整 SHA>` 可启动对应范围的只读审查，结果流式显示。审查不带聊天历史或可调用工具，也不生成项目文件。设置页的探测只展示命令信息，不能审查；交互范围选择菜单仍在终端使用。
+在项目聊天发一条单独的 `/review`、`/review <本地分支>` 或 `/review --commit <完整 SHA>` 可启动对应范围的只读审查，结果流式显示。审查不带聊天历史或可调用工具，也不生成项目文件。支持 ACP 表单的客户端可发 `/review --interactive`，先选范围，再选本地分支或提交，也可用表单的自定义答案手动输入。取消选择不启动审查。客户端不支持表单时，可直接使用前三条命令。设置页只展示命令信息。
 
 **Permissions 菜单尚未接线。** T3 Beta 0.1.13 的 Local command adapter 不会把主界面的四档选择发送给 Codey。原有 `--sandbox=workspace-write` 启动参数下，即使界面显示 Supervised，工具仍可编辑工作区内允许写入的文件。如果需要固定只读，另建一条使用 `acp` 和 `--sandbox=read-only` 的 Local command 配置，再新建聊天。Codey 按启动配置执行，工具网络始终关闭。[ACP 权限选项](Sandbox.md#acp-权限)
 
