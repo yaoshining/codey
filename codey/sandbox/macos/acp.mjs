@@ -7,6 +7,7 @@ import { customQuestionAnswer, questionAsText } from "../../extensions/ask-user.
 import { planTextLimit } from "../../extensions/plan.mjs";
 import { taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
+import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.mjs";
 import { codeyVersion } from "../../version.mjs";
 import { discoverSkills, loadSkill, projectSkillsCommand } from "./acp-skills.mjs";
 import { readFrames } from "./jsonl.mjs";
@@ -45,7 +46,7 @@ const autoAccept = "auto-accept-edits";
 const reviewCommand = {
 	name: "review",
 	description: "Review current changes, a local base branch or one local commit",
-	input: { hint: "[local branch] or --commit <full SHA>" },
+	input: { hint: "[local branch], --commit <full SHA>, or --interactive" },
 };
 
 function modelCatalog(models, managedProviders, defaultThinking) {
@@ -366,6 +367,44 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		if (!turn.review && !turn.planning) void active.session.abort().catch(() => {});
 	}
 
+	async function interactiveReview(model) {
+		const unavailable = "This ACP client cannot show the review menu. Use /review, /review <local branch>, or /review --commit <full SHA>.";
+		if (!formSupported) throw new RequestError(unavailable);
+		const current = { cancelled: false, skills: new AbortController(), review: true };
+		const signal = AbortSignal.any([current.skills.signal, AbortSignal.timeout(120_000)]);
+		turn = current;
+		async function ask(title, labels, allowCustom = false) {
+			const result = await presentQuestion({
+				question: title,
+				options: labels.map((title, index) => ({ id: String(index), title })),
+			}, signal, { allowCustom, textFallback: false });
+			if (result.status === "unavailable") throw new RequestError(unavailable);
+			return result.answer;
+		}
+		let target;
+		try {
+			target = await chooseReviewScope({
+				async select(title, labels) {
+					const answer = await ask(title, labels);
+					return answer?.kind === "option" ? labels[Number(answer.optionId)] : undefined;
+				},
+				async input(title) {
+					const answer = await ask(`${title}. Use Custom answer.`, ["Cancel"], true);
+					return answer?.kind === "custom" ? answer.text : undefined;
+				},
+				targets: sandbox.reviewTargets,
+			}, signal);
+			if (target?.base) target = parseSandboxReview(`/review ${target.base}`, { allowCommit: true });
+		} catch (error) {
+			if (!signal.aborted) throw new RequestError(error.message);
+		} finally {
+			turn = undefined;
+		}
+		if (target && !signal.aborted) return reviewChanges(target, model);
+		update(active.id, { sessionUpdate: "agent_message_chunk", content: textContent("Review selection canceled.") });
+		return { stopReason: current.cancelled ? "cancelled" : "end_turn" };
+	}
+
 	async function reviewChanges({ base, commit }, model) {
 		const id = active.id;
 		const controller = new AbortController();
@@ -475,6 +514,9 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		const request = promptRequest(params.prompt, isT3);
 		const userText = request?.userText?.trim() ?? text.trim();
 		const action = parseNativePlan(userText);
+		if (active.plan?.active && /^\/review[ \t]+--interactive$/.test(userText)) {
+			throw new RequestError("Exit Plan before opening the review menu.");
+		}
 		if (action !== null || active.plan?.active) {
 			if (!active.plan) throw new RequestError("Start a new Codey ACP session with --acp-plan to use Plan.");
 			const rest = params.prompt.slice((request?.index ?? 0) + 1);
@@ -488,6 +530,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		const directReview = /^\s*\/review(?:\s|$)/.test(text);
 		const reviewText = directReview ? parts[0] : request?.userText;
 		let review;
+		let showReviewMenu = false;
 		if (reviewText && /^\s*\/review(?:\s|$)/.test(reviewText)) {
 			// T3 can flatten a conversation handoff into the user block on a provider switch.
 			// Allow only recognized transport context and never include it in the review.
@@ -497,14 +540,18 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			if ((parts.length !== 1 && !transport) || /[\r\n\0]/.test(reviewText.trim())) {
 				throw new RequestError("Send /review as a standalone command, without attachments.");
 			}
-			try { review = parseSandboxReview(reviewText, { allowCommit: true }); }
-			catch (error) { throw new RequestError(error.message); }
+			showReviewMenu = reviewText.trim().slice("/review".length).trim() === interactiveReviewOption;
+			if (!showReviewMenu) {
+				try { review = parseSandboxReview(reviewText, { allowCommit: true }); }
+				catch (error) { throw new RequestError(error.message); }
+			}
 		} else if (!text.trim() || /^[\s]*[!/]/.test(text) || text.includes("\0")) {
 			throw new RequestError("Send a text prompt or /review. Other slash commands and manual shell commands are unavailable.");
 		}
 		if (!session.model || !runtime.hasConfiguredAuth(session.model.provider)) {
 			throw new RequestError("Select a configured model or sign in with /login in ordinary Codey.", -32000);
 		}
+		if (showReviewMenu) return interactiveReview(session.model);
 		if (review) return reviewChanges(review, session.model);
 		const selection = skillSelection(request, parts, isT3);
 		const handoff = active.plan?.pendingHandoff();

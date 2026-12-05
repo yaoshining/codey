@@ -18,7 +18,7 @@ args = ["acp", "--sandbox=workspace-write"]
 alias = "litellm/openai/gpt-6.2-sol"
 sub_provider_key = "com.github.yaoshining.codey/subProvider"
 review_command = {"name": "review", "description": "Review current changes, a local base branch or one local commit",
-                  "input": {"hint": "[local branch] or --commit <full SHA>"}}
+                  "input": {"hint": "[local branch], --commit <full SHA>, or --interactive"}}
 pending_skill = {"name": "$ego-browser", "description": "External personal skill · approval required before use"}
 
 
@@ -595,7 +595,7 @@ def run_review(binary, t3_fixture=None):
         git("commit", "-qm", "Adjacent change")
 
         with Acp(binary, args, workspace, env) as acp:
-            acp.initialize()
+            acp.request("initialize", protocolVersion=1, clientCapabilities={"elicitation": {"form": {}}})
             sid = acp.request("session/new", cwd=str(workspace), mcpServers=[])["sessionId"]
             menu = acp.until(lambda frame: frame.get("params", {}).get("update", {}).get("sessionUpdate") == "available_commands_update")
             assert review_command in menu["params"]["update"]["availableCommands"]
@@ -640,6 +640,64 @@ def run_review(binary, t3_fixture=None):
                 assert all(marker in prompt for marker in included), prompt
                 assert all(marker not in prompt for marker in (*excluded, "IGNORED_MARKER")), prompt
 
+            def choose(choices, *, interrupt=False, error=None):
+                start = len(acp.seen)
+                before = len(Model.requests)
+                acp.next_id += 1
+                request_id = acp.next_id
+                acp.send({"jsonrpc": "2.0", "id": request_id, "method": "session/prompt", "params": {
+                    "sessionId": sid, "prompt": [{"type": "text", "text": "/review --interactive"}],
+                }})
+                for title, choice in choices:
+                    form = acp.until(lambda frame: frame.get("method") == "elicitation/create")
+                    assert form["params"]["message"].startswith(title), form
+                    assert len(Model.requests) == before
+                    properties = form["params"]["requestedSchema"]["properties"]
+                    field, schema = next((key, spec) for key, spec in properties.items() if "oneOf" in spec)
+                    response = {"action": "decline"} if choice is None else {"action": "accept", "content": {}}
+                    if isinstance(choice, tuple):
+                        response["content"][f"{field}__other"] = choice[0]
+                    elif choice is not None:
+                        selected = [option["const"] for option in schema["oneOf"] if option["title"] == choice]
+                        assert len(selected) == 1, schema
+                        response["content"][field] = selected[0]
+                    if interrupt:
+                        acp.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+                    acp.send({"jsonrpc": "2.0", "id": form["id"], "result": response})
+                reply = acp.until(lambda frame: frame.get("id") == request_id)
+                if error:
+                    assert reply["error"]["code"] == -32602 and error in reply["error"]["message"], reply
+                    return ""
+                assert reply["result"]["stopReason"] == ("cancelled" if interrupt else "end_turn"), reply
+                return "".join(frame.get("params", {}).get("update", {}).get("content", {}).get("text", "")
+                               for frame in acp.seen[start:])
+
+            scope = "Review scope"
+            for choices, included, excluded in [
+                ([(scope, "Current changes")], dirty, committed),
+                ([(scope, "Compare with a local branch"), ("Local branches", "main")], committed, dirty),
+                ([(scope, "Review one local commit"),
+                  ("Recent non-merge commits", f"{target[:12]} · Target change")],
+                 committed[:1], (*dirty, *committed[1:])),
+                ([(scope, "Review one local commit"), ("Recent non-merge commits", "Enter a full commit SHA"),
+                  ("Enter a full commit SHA", (target,))], committed[:1], (*dirty, *committed[1:])),
+            ]:
+                before = len(Model.requests)
+                reply = choose(choices)
+                assert reply.startswith(">> Code review started:") and reply.endswith("<< Code review finished >>"), reply
+                assert len(Model.requests) == before + 1 and "STREAM_OK" in reply, reply
+                request = Model.requests[-1]
+                prompt = str(request["messages"])
+                assert not request.get("tools") and all(marker in prompt for marker in included), request
+                assert not any(marker in prompt for marker in (*excluded, "IGNORED_MARKER")), request
+
+            before = len(Model.requests)
+            assert choose([(scope, "Review one local commit"), ("Recent non-merge commits", None)]) == "Review selection canceled."
+            assert choose([(scope, "Current changes")], interrupt=True) == "Review selection canceled."
+            choose([(scope, "Compare with a local branch"), ("Local branches", "Enter a branch name"),
+                    ("Enter a branch name", ("HEAD",))], error="local branch name")
+            assert len(Model.requests) == before
+
             put("slow.txt", "slow fixture")
             acp.next_id += 1
             request_id = acp.next_id
@@ -656,15 +714,24 @@ def run_review(binary, t3_fixture=None):
             assert not any(marker in normal for marker in (*dirty, *committed, "SLOW_STARTED", "Code review started"))
             assert {path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()} == before_files
             assert index.read_bytes() == before_index
+        with Acp(binary, args, workspace, env) as old_client:
+            old_client.initialize()
+            old_sid = old_client.request("session/new", cwd=str(workspace), mcpServers=[])["sessionId"]
+            before = len(Model.requests)
+            error = old_client.request("session/prompt", sessionId=old_sid,
+                                       prompt=[{"type": "text", "text": "/review --interactive"}], succeeds=False)
+            assert "cannot show the review menu" in error["message"], error
+            assert len(Model.requests) == before
         if t3_fixture:
             before = len(Model.requests)
             subprocess.run(["node", t3_fixture, binary, str(workspace), "review"], check=True, env=env, timeout=140)
             requests = Model.requests[before:]
-            assert len(requests) == 5, requests
+            assert len(requests) == 6, requests
             for request, included in zip(requests[:4], ("UNTRACKED", "TARGET_COMMIT", "LATER_COMMIT", "UNTRACKED"), strict=True):
                 assert not request.get("tools") and included in str(request["messages"]), request
                 assert "HANDOFF_HISTORY_MARKER" not in str(request["messages"]), request
-            assert requests[-1].get("tools") and "Normal handoff chat" in str(requests[-1]["messages"])
+            assert requests[4].get("tools") and "Normal handoff chat" in str(requests[4]["messages"])
+            assert not requests[5].get("tools") and "UNTRACKED" in str(requests[5]["messages"])
             assert index.read_bytes() == before_index
         server.shutdown()
     print("PASS: installed Seatbelt ACP review scopes, no model tools, cancellation, unmodified files and index.", flush=True)
