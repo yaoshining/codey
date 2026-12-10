@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -232,15 +232,22 @@ describe("Connection close", () => {
 		try {
 			// A daemon that never says hello and takes a moment to exit when stopped.
 			const connection = connect(`
-const { writeFileSync } = require("node:fs");
+const { renameSync, writeFileSync } = require("node:fs");
+const started = ${JSON.stringify(started)};
 process.on("SIGTERM", () => setTimeout(() => { writeFileSync(${JSON.stringify(exited)}, ""); process.exit(0); }, 300));
-writeFileSync(${JSON.stringify(started)}, "");
+writeFileSync(started + ".tmp", String(process.pid));
+renameSync(started + ".tmp", started);
 setInterval(() => {}, 1000);
 `);
 			const starting = connection.info().catch((error: unknown) => error);
 			while (!existsSync(started)) await new Promise((resolve) => setTimeout(resolve, 10));
+			const pid = Number(readFileSync(started, "utf8"));
+			expect(pid).toBeGreaterThan(0);
+			expect(process.kill(pid, 0)).toBe(true);
 			await connection.close();
-			expect(existsSync(exited)).toBe(true);
+			expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+			// On Windows, killing the child does not run its SIGTERM handler.
+			if (process.platform !== "win32") expect(existsSync(exited)).toBe(true);
 			expect((await starting) instanceof RemoteError).toBe(true);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });

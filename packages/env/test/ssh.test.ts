@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -13,6 +13,7 @@ import {
 import { createServer, Socket } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -411,7 +412,7 @@ describe("closing an SSH connection while it starts", () => {
 describe("sshArguments", () => {
 	it.skipIf(which("ssh") === undefined)(
 		"win over a configuration that weakens trust or authentication (ssh -G)",
-		() => {
+		async () => {
 			const dir = mkdtempSync(join(tmpdir(), "pi-env-ssh-g-"));
 			try {
 				const config = join(dir, "config");
@@ -444,9 +445,12 @@ describe("sshArguments", () => {
 				};
 				const args = sshArguments(target);
 				// `-G` prints the options ssh would use and connects nowhere.
-				const printed = execFileSync("ssh", ["-G", ...args], { encoding: "utf8" });
+				const { stdout: printed } = await promisify(execFile)("ssh", ["-G", ...args], {
+					encoding: "utf8",
+					timeout: 15_000,
+				});
 				const effective = new Map<string, string[]>();
-				for (const line of printed.split("\n")) {
+				for (const line of printed.split(/\r?\n/)) {
 					const [key, ...value] = line.split(" ");
 					if (key !== undefined && key !== "")
 						effective.set(key, [...(effective.get(key) ?? []), value.join(" ")]);
@@ -482,6 +486,7 @@ describe("sshArguments", () => {
 				rmSync(dir, { recursive: true, force: true });
 			}
 		},
+		20_000,
 	);
 
 	it("passes the identity agent quoted, after the identity file", () => {
