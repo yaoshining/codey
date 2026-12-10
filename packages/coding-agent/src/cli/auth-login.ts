@@ -66,6 +66,7 @@ export async function runAuthLogin(args: string[], options: AuthLoginOptions): P
 		terminal.error(authType.message);
 		return 1;
 	}
+	const signedInLabel = provider.auth.oauth?.signedInLabel ?? `Logged in to ${provider.name}`;
 	try {
 		await modelRuntime.login(
 			provider.id,
@@ -76,7 +77,7 @@ export async function runAuthLogin(args: string[], options: AuthLoginOptions): P
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
 		if (error instanceof CredentialSynchronizationError) {
-			terminal.error(`Logged in to ${provider.name}, but local model state could not be synchronized: ${message}`);
+			terminal.error(`${signedInLabel}, but local model state could not be synchronized: ${message}`);
 		} else if (signal.aborted || message === "Login cancelled") {
 			terminal.error("Login cancelled.");
 		} else {
@@ -86,7 +87,7 @@ export async function runAuthLogin(args: string[], options: AuthLoginOptions): P
 	}
 
 	terminal.write(
-		`${authType.type === "oauth" ? `Logged in to ${provider.name}` : `Saved API key for ${provider.name}`}. Credentials saved to ${getAuthPath()}`,
+		`${authType.type === "oauth" ? signedInLabel : `Saved API key for ${provider.name}`}. Credentials saved to ${getAuthPath()}`,
 	);
 	await refreshProviderCatalog(provider, modelRuntime, terminal, signal, commandName);
 	if (provider.id === RADIUS_PROVIDER_ID) configureRadiusMcpServer(provider, options);
