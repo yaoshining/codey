@@ -1,0 +1,29 @@
+workflows:
+  macos-nix:
+    name: Codey macOS Nix (manual fallback)
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    scripts:
+      - name: Build and smoke-test the Nix package
+        script: |
+          #!/bin/bash
+          set -eo pipefail
+          cd "$CM_BUILD_DIR"
+          test "$(uname -s)-$(uname -m)" = "Darwin-arm64"
+          git rev-parse HEAD
+          cat nix/model-catalog.json
+
+          if ! command -v nix >/dev/null 2>&1; then
+            installer="$(mktemp)"
+            trap 'rm -f "$installer"' EXIT
+            curl --fail --silent --show-error --location \
+              https://releases.nixos.org/nix/nix-2.35.2/install -o "$installer"
+            /bin/sh "$installer" --daemon --yes --no-modify-profile
+            . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+          fi
+
+          export NIX_CONFIG="experimental-features = nix-command flakes"
+          nix --version
+          nix build -L .
+          ./result/bin/pi --version
+          ./result/bin/pi --help >/dev/null
