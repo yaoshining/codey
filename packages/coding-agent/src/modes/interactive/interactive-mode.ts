@@ -1317,8 +1317,10 @@ export class InteractiveMode {
 
 		// Flush the completed startup state before loading the remaining syntax grammars.
 		this.ui.renderNow();
-		// The Pi to Radius morph plays once. It needs fullscreen mode, so other modes leave it for a later start.
-		if (!this.settingsManager.getRadiusIntroShown() && this.playRadius()) this.settingsManager.setRadiusIntroShown();
+		// Pi's automatic Radius intro must not take over a branded CLI's first prompt.
+		if (!this.options.branding && !this.settingsManager.getRadiusIntroShown() && this.playRadius()) {
+			this.settingsManager.setRadiusIntroShown();
+		}
 		void loadAllHighlightLanguages().then(() => {
 			if (!this.isInitialized) return;
 			this.ui.invalidate();
@@ -6509,7 +6511,7 @@ export class InteractiveMode {
 					selectionError = `${actionLabel}, but no models are available for that provider. Use /model to select a model.`;
 				} else {
 					const defaultModelId = defaultModelPerProvider[providerId];
-					// Radius catalogs vary by account; prefer balanced, then use catalog order.
+					// Radius catalogs vary by account; prefer the configured default, then use catalog order.
 					selectedModel =
 						providerModels.find((model) => model.id === defaultModelId) ??
 						(providerId === "radius" ? providerModels[0] : undefined);

@@ -105,7 +105,6 @@ pub fn follow(
         Some(kept) => json!({ "kind": "started", "pid": first.json["pid"], "kept": kept }),
         None => first.json,
     };
-    output.control(Frame::new(EVENT, id, event));
 
     // Cancelling (either mode) detaches: shutting the socket down ends the reads below. The thread ends with the
     // request's control.
@@ -145,6 +144,8 @@ pub fn follow(
             asking: asking.clone(),
         })),
     );
+    // The client can send input and resize as soon as it receives this event.
+    output.control(Frame::new(EVENT, id, event));
 
     // Like a full pipe: reading from the holder waits while the link is behind; the holder skips ahead if it must.
     let gate = Gate::new(output);

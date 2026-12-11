@@ -825,7 +825,7 @@ struct Query<'a> {
     /// Names count for one plain fuzzy word; a query with a `/` is about paths.
     name: Option<Name<'a>>,
     /// The words as lower-case ASCII bytes when all are plain fuzzy ASCII words: the walk-order pass then decides which
-    /// entries match, else nucleo scores every entry.
+    /// ASCII paths can match; nucleo handles paths with non-ASCII components.
     words: Option<Vec<Vec<u8>>>,
 }
 
@@ -865,14 +865,13 @@ impl<'a> Query<'a> {
                 .iter()
                 .map(|atom| {
                     let needle = atom.needle_text();
-                    (plain(atom) && needle.is_ascii() && needle.len() < usize::from(OUT)).then(
-                        || {
+                    (plain(atom) && needle.is_ascii() && needle.len() < usize::from(UNFILTERED))
+                        .then(|| {
                             needle
                                 .chars()
                                 .map(|char| char.to_ascii_lowercase() as u8)
                                 .collect()
-                        },
-                    )
+                        })
                 })
                 .collect()
         };
@@ -912,6 +911,9 @@ impl Name<'_> {
     }
 }
 
+/// Progress for a path with a non-ASCII component: let the Unicode matcher decide.
+const UNFILTERED: u8 = u8::MAX - 1;
+
 /// Progress of an entry outside the scope.
 const OUT: u8 = u8::MAX;
 
@@ -938,12 +940,17 @@ fn rank(corpus: &Corpus, scope: u32, text: &str, limit: usize) -> Vec<(u32, bool
         if let Some(words) = &query.words {
             let at = index as usize * count;
             let from = entry.parent as usize * count;
-            if entry.parent == scope {
+            let direct = entry.parent == scope;
+            if !direct && (entry.parent == ROOT || progress[from] == OUT) {
+                continue;
+            }
+            // An ASCII search may still match a normalized component anywhere below the scope.
+            if !name.is_ascii() || (!direct && progress[from] == UNFILTERED) {
+                progress[at..at + count].fill(UNFILTERED);
+            } else if direct {
                 for (word, slot) in words.iter().zip(&mut progress[at..at + count]) {
                     *slot = advance(0, name, word);
                 }
-            } else if entry.parent == ROOT || progress[from] == OUT {
-                continue;
             } else {
                 let (before, after) = progress.split_at_mut(at);
                 let parent = &before[from..from + count];
@@ -960,7 +967,7 @@ fn rank(corpus: &Corpus, scope: u32, text: &str, limit: usize) -> Vec<(u32, bool
                 .iter()
                 .zip(&progress[at..at + count])
                 .all(|(word, done)| usize::from(*done) == word.len());
-            if !matched {
+            if progress[at] != UNFILTERED && !matched {
                 continue;
             }
         } else if !(scope == ROOT || corpus.below(entry.parent, scope)) {
@@ -1133,6 +1140,22 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn ascii_search_normalizes_names_and_ancestor_segments() {
+        let tree = Tree::new(&[
+            "café.ts",
+            "café/notes.ts",
+            "other/notes.ts",
+            "cafe/ascii.ts",
+        ]);
+        let search = tree.open(json!({}));
+        let found = paths(&search, "cafe", 10);
+        assert!(found.contains(&"café.ts".to_string()), "{found:?}");
+        assert!(found.contains(&"cafe/".to_string()), "{found:?}");
+        let scoped = paths(&search, "cafe notes", 10);
+        assert_eq!(scoped, ["café/notes.ts"]);
     }
 
     #[test]

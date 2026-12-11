@@ -201,6 +201,27 @@ describe.skipIf(process.platform === "win32")("kept terminals", () => {
 		expect(output.offsets[0]).toBe(size - kept);
 	}, 30_000);
 
+	it("accepts input and resize immediately on opening and reattaching", async () => {
+		const place = newPlace();
+		const first = connectTo(place);
+		const opened = collector();
+		const terminal = await openTerminal(first, keptOptions(place, "s", ["/bin/sh"], opened.onData));
+		terminal.resize(101, 31);
+		terminal.write("printf 'OPEN-%s\\n' \"$(stty size)\"\n");
+		await opened.waitFor("OPEN-31 101");
+		terminal.detach();
+		await expect(terminal.exited).rejects.toMatchObject({ code: "aborted" });
+
+		const second = connectTo(place);
+		const output = collector();
+		const attached = await attachTerminal(second, { scope: "s", id: terminal.kept!, onData: output.onData });
+		attached.resize(102, 32);
+		attached.write("printf 'ATTACH-%s\\n' \"$(stty size)\"\n");
+		await output.waitFor("ATTACH-32 102");
+		attached.write("exit 7\n");
+		await expect(attached.exited).resolves.toBe(7);
+	}, 20_000);
+
 	it("delivers to several attachments and takes input and resizes through any", async () => {
 		const place = newPlace();
 		const connection = connectTo(place);
