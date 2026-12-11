@@ -101,6 +101,77 @@ export function renderToolOutputType(schema: CodemodeJsonSchema | undefined): st
 	return schema === undefined ? "unknown" : schemaToType(schema);
 }
 
+/**
+ * What a call of tool `name` resolves to, in one line, or undefined for a string (a tool's text output, which hosts
+ * tell the model is the default): the field names of an object
+ * (`{ output, exit_code, full_output_path? }`, with object-typed fields one level deep and the values of `const`
+ * fields), the field names of each object in a union, the rendered type when it fits on one line, or a pointer to
+ * `api()` for anything longer. The full type of a large schema would otherwise be sent with every request (#11501).
+ */
+export function describeToolOutput(name: string, schema: CodemodeJsonSchema | undefined): string | undefined {
+	const type = renderToolOutputType(schema);
+	if (type === "string") return undefined;
+	const fields =
+		schema === undefined ? undefined : (describeFields(schema, schema, 1) ?? describeUnionFields(schema, schema));
+	if (fields) return `\`${fields}\``;
+	if (!type.includes("\n")) return `\`${type}\``;
+	return `a value; \`await api(${JSON.stringify(name)})\` shows its type`;
+}
+
+/**
+ * The field names of an object schema, `{ output, exit_code, full_output_path? }`, with the fields of
+ * object-typed fields `depth` levels deep: `{ content, structuredContent?: { results } }`, and the
+ * value of `const` fields: `{ action: "start", id }`. Undefined for other schemas. Local `$ref`s resolve
+ * against `root`.
+ */
+function describeFields(schema: unknown, root: CodemodeJsonSchema, depth: number): string | undefined {
+	const resolved = followRef(schema, root);
+	if (typeof resolved !== "object" || resolved === null) return undefined;
+	const { type, properties, required } = resolved as Record<string, unknown>;
+	if (type !== "object" || typeof properties !== "object" || properties === null) return undefined;
+	const requiredNames = new Set(Array.isArray(required) ? required : []);
+	const fields = Object.entries(properties).map(([name, field]) => {
+		const constValue = (followRef(field, root) as Record<string, unknown> | null)?.const;
+		const nested =
+			constValue !== undefined
+				? JSON.stringify(constValue)
+				: depth > 0
+					? describeFields(field, root, depth - 1)
+					: undefined;
+		return `${name}${requiredNames.has(name) ? "" : "?"}${nested ? `: ${nested}` : ""}`;
+	});
+	return `{ ${fields.join(", ")} }`;
+}
+
+/** The field names of each variant of an `anyOf`/`oneOf` whose variants are all objects, joined by `|`. */
+function describeUnionFields(schema: unknown, root: CodemodeJsonSchema): string | undefined {
+	const resolved = followRef(schema, root);
+	if (typeof resolved !== "object" || resolved === null) return undefined;
+	const { anyOf, oneOf } = resolved as Record<string, unknown>;
+	const variants = anyOf ?? oneOf;
+	if (!Array.isArray(variants) || variants.length === 0) return undefined;
+	const described = variants.map((variant) => describeFields(variant, root, 0));
+	return described.every((fields) => fields !== undefined) ? described.join(" | ") : undefined;
+}
+
+/**
+ * The subschema the local `$ref` chain of `schema` names in `root`, so MCP output schemas that put their models in
+ * `$defs` still show field names. Remote, missing, and cyclic references stop at the schema holding them.
+ */
+function followRef(schema: unknown, root: CodemodeJsonSchema): unknown {
+	const seen = new Set<unknown>();
+	let current = schema;
+	while (typeof current === "object" && current !== null && !seen.has(current)) {
+		const ref = (current as Record<string, unknown>).$ref;
+		if (typeof ref !== "string") break;
+		const target = resolveSchemaRef(ref, root);
+		if (target === undefined) break;
+		seen.add(current);
+		current = target;
+	}
+	return current;
+}
+
 function renderGlobal(head: string, global: CodemodeTool, indent: string): string {
 	if (global.signature !== undefined) {
 		return `${docComment(global.description, indent)}${indent}${head}${global.signature};`;
@@ -261,7 +332,7 @@ function descriptionOf(property: unknown): string {
  * Constraints of a property that its TypeScript type cannot express, as JSDoc-style tags:
  * `@integer @minimum 1 @maximum 100 @default 20`. Empty when there are none.
  */
-function constraintTags(schema: unknown): string {
+export function constraintTags(schema: unknown): string {
 	if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return "";
 	const property = schema as Record<string, unknown>;
 	// Optional fields such as Pydantic's `int | None` keep their constraints in the non-null branch.
