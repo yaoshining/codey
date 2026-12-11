@@ -332,7 +332,7 @@ function descriptionOf(property: unknown): string {
  * Constraints of a property that its TypeScript type cannot express, as JSDoc-style tags:
  * `@integer @minimum 1 @maximum 100 @default 20`. Empty when there are none.
  */
-function constraintTags(schema: unknown): string {
+export function constraintTags(schema: unknown): string {
 	if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return "";
 	const property = schema as Record<string, unknown>;
 	// Optional fields such as Pydantic's `int | None` keep their constraints in the non-null branch.

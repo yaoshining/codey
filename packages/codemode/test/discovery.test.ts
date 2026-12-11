@@ -113,6 +113,33 @@ describe("discover", () => {
 		expect(text).toContain("Promise<{ amount?: number /* Cents */ }>");
 	});
 
+	// Regression from https://github.com/yaoshining/codey/pull/83.
+	it("preserves schema-only constraints when discovering a tool by name", () => {
+		const datadog: DiscoveryCatalog = {
+			namespaces: [{ name: "datadog" }],
+			tools: [
+				{
+					name: "list_incidents",
+					namespace: "datadog",
+					description: "List incidents.",
+					inputSchema: {
+						type: "object",
+						properties: {
+							pageSize: {
+								anyOf: [{ type: "integer", minimum: 1, maximum: 100 }, { type: "null" }],
+								default: 10,
+							},
+							incidentId: { type: "string", description: "Incident ID.", pattern: "^INC-[0-9]+$" },
+						},
+					},
+				},
+			],
+		};
+		const text = discover(datadog, "api", ["datadog.list_incidents"]) as string;
+		expect(text).toContain("pageSize?: number | null /* @integer @minimum 1 @maximum 100 @default 10 */");
+		expect(text).toContain("incidentId?: string /* Incident ID @pattern ^INC-[0-9]+$ */");
+	});
+
 	it("never shows a titled type with less detail than a use asks for", () => {
 		const note = `The item's name, ${"long ".repeat(40)}end.`;
 		const item = { title: "Item", type: "object", properties: { name: { type: "string", description: note } } };

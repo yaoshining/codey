@@ -9,7 +9,7 @@
  * large to show whole is shown as an index of its tool names.
  */
 
-import { describeToolOutput, renderToolSample, resolveSchemaRef } from "./declarations.ts";
+import { constraintTags, describeToolOutput, renderToolSample, resolveSchemaRef } from "./declarations.ts";
 import { toCodemodeIdentifier } from "./identifier.ts";
 import { rankDocuments, type SearchDocument, toolSearchText } from "./ranking.ts";
 import type { CodemodeTool } from "./types.ts";
@@ -544,7 +544,7 @@ class TypeWriter {
 			root: schema,
 			resolving: new Set(),
 			expansions: 0,
-			notes: role === "input" ? (detail === "full" ? "whole" : "short") : detail === "full" ? "whole" : "none",
+			notes: role === "input" ? (detail === "full" ? "input" : "short") : detail === "full" ? "whole" : "none",
 			depthLimit: role === "output" && detail === "summary" ? OUTLINE_DEPTH : Number.POSITIVE_INFINITY,
 		};
 		return this.type(schema, 0, context);
@@ -647,18 +647,24 @@ type RenderContext = {
 	/** References being expanded on the current path, to stop at recursive types. */
 	resolving: Set<string>;
 	expansions: number;
-	notes: "whole" | "short" | "none";
+	notes: "input" | "whole" | "short" | "none";
 	/** Object levels shown before `{…}`. */
 	depthLimit: number;
 };
 
-/** A property's description as ` /* note *\/`, cut to {@link NOTE_CHARS} in summaries. */
+/** Property notes include schema constraints for full inputs, without lengthening search previews. */
 function note(property: unknown, context: RenderContext): string {
-	if (context.notes === "none" || !isObject(property) || typeof property.description !== "string") return "";
-	let text = property.description.replace(/\s+/g, " ").trim().replace(/\.$/, "");
-	if (text === "") return "";
+	if (context.notes === "none" || !isObject(property)) return "";
+	let text =
+		typeof property.description === "string"
+			? property.description.replace(/\s+/g, " ").trim().replace(/\.$/, "")
+			: "";
 	if (context.notes === "short" && text.length > NOTE_CHARS) text = `${text.slice(0, NOTE_CHARS - 1).trimEnd()}…`;
-	return ` /* ${comment(text)} */`;
+	if (context.notes === "input") {
+		const tags = constraintTags(property);
+		if (tags !== "") text = text === "" ? tags : `${text} ${tags}`;
+	}
+	return text === "" ? "" : ` /* ${comment(text)} */`;
 }
 
 /** Whether a rendered type is a union or intersection at its top level, outside brackets and string literals. */
