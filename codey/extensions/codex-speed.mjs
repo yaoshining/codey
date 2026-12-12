@@ -10,6 +10,7 @@ const both = ["priority", "ultrafast"];
 
 // Exact built-in model IDs from the official Codex speed guide. Installed availability is intersected separately.
 const knownModels = {
+	"gpt-6.3-astra": fast,
 	"gpt-6.2-astra": both, "gpt-6.2-sol": both, "gpt-6.1-sol": both, "gpt-6-astra": both,
 	"gpt-6.1-terra": fast, "gpt-6-sol": fast, "gpt-6-luna": fast,
 };

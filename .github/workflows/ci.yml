@@ -26,6 +26,14 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Test Codey CLI and installer
+        run: |
+          if ! command -v zsh >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zsh
+          fi
+          node --test codey/test/cli.test.mjs
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
