@@ -58,11 +58,19 @@ if [[ -e "$CHECKOUT" ]]; then
   fi
   run_install_check "$CHECKOUT/codey/smoke.mjs"
 else
-  if [[ "${CODEY_SOURCE_ARCHIVE:-0}" = 1 ]]; then
-    archive="$STAGE/source.tar.gz"
-    printf 'Downloading Codey source archive for %s\n' "$REVISION"
-    curl -fL --http1.1 --connect-timeout 15 --max-time 180 --retry 2 \
-      "https://codeload.github.com/yaoshining/codey/tar.gz/$REVISION" -o "$archive"
+  if [[ -n "${CODEY_SOURCE_ARCHIVE_FILE:-}" || "${CODEY_SOURCE_ARCHIVE:-0}" = 1 ]]; then
+    if [[ -n "${CODEY_SOURCE_ARCHIVE_FILE:-}" ]]; then
+      archive="$CODEY_SOURCE_ARCHIVE_FILE"
+      [[ -f "$archive" && -r "$archive" ]] || fail "Source archive is not a readable file: $archive"
+      # Use a stable copy so we validate and extract the same bytes.
+      cp -- "$archive" "$STAGE/source.tar.gz"
+      archive="$STAGE/source.tar.gz"
+    else
+      archive="$STAGE/source.tar.gz"
+      printf 'Downloading Codey source archive for %s\n' "$REVISION"
+      curl -fL --http1.1 --connect-timeout 15 --max-time 180 --retry 2 \
+        "https://codeload.github.com/yaoshining/codey/tar.gz/$REVISION" -o "$archive"
+    fi
     # Drain the tar stream so gzip checks the whole download, even though Git reads only the header.
     archive_revision="$(gzip -dc "$archive" | { git get-tar-commit-id && cat >/dev/null; })" ||
       fail "Cannot read the archive commit."
