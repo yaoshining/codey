@@ -16,6 +16,7 @@ fixture = Path(__file__).with_name("codex-speed-transport.mjs")
 Rpc = runpy.run_path(str(repo / "codey/sandbox/macos/rpc.integration.py"))["Rpc"]
 codex = "openai-codex"
 model = "gpt-6.2-sol"
+astra = "gpt-6.3-astra"
 
 
 def items():
@@ -69,6 +70,12 @@ def invoke(binary, args, workspace, env, native=False):
         if native:
             rpc.request("set_codey_service_tier", tier="ultrafast", succeeds=False)
         prompt(None, "Clean speed after model switch")
+        rpc.request("set_model", provider=codex, modelId=astra)
+        rpc.request("set_thinking_level", level="high")
+        if native:
+            rpc.request("set_codey_service_tier", tier="ultrafast", succeeds=False)
+        prompt("priority", "Confirm Astra Fast", "confirmed Fast")
+        prompt("default", "Restore Astra Standard")
         saved = state["sessionFile"]
 
     with Rpc(binary, [*args, "--session", saved], workspace, env) as rpc:
@@ -97,7 +104,9 @@ with tempfile.TemporaryDirectory(prefix="codey-speed-") as temp:
     passive = ["--codex-speed-capabilities", "--mode", "rpc", "--no-session", "--no-extensions",
                "--no-tools", "--no-mcp", "--no-approve", "--offline"]
     catalog = subprocess.check_output([binary, *passive], cwd=workspace, env=env)
-    assert json.loads(catalog)["models"][model] == ["priority", "ultrafast"]
+    tiers = json.loads(catalog)["models"]
+    assert tiers[model] == ["priority", "ultrafast"]
+    assert tiers.get(astra) == ["priority"], tiers
     assert token not in catalog.decode()
     original = auth.read_text()
     auth.write_text(json.dumps({codex: {"type": "api_key", "key": "synthetic-api-key"}}))
