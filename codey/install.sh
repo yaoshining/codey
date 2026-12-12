@@ -51,13 +51,31 @@ run_install_check() {
 }
 
 if [[ -e "$CHECKOUT" ]]; then
-  [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" = "$REVISION" ]] || fail "Existing checkout has a different revision: $CHECKOUT"
+  if [[ -f "$CHECKOUT/.codey-source-revision" && ! -e "$CHECKOUT/.git" ]]; then
+    [[ "$(<"$CHECKOUT/.codey-source-revision")" = "$REVISION" ]] || fail "Existing archive has a different revision: $CHECKOUT"
+  else
+    [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" = "$REVISION" ]] || fail "Existing checkout has a different revision: $CHECKOUT"
+  fi
   run_install_check "$CHECKOUT/codey/smoke.mjs"
 else
-  git init -q "$STAGE/checkout"
-  git -C "$STAGE/checkout" fetch --quiet --depth 1 https://github.com/yaoshining/codey.git "$REVISION"
-  git -C "$STAGE/checkout" checkout --quiet --detach FETCH_HEAD
-  [[ "$(git -C "$STAGE/checkout" rev-parse HEAD)" = "$REVISION" ]] || fail "Downloaded checkout does not match $REVISION."
+  if [[ "${CODEY_SOURCE_ARCHIVE:-0}" = 1 ]]; then
+    archive="$STAGE/source.tar.gz"
+    printf 'Downloading Codey source archive for %s\n' "$REVISION"
+    curl -fL --http1.1 --connect-timeout 15 --max-time 180 --retry 2 \
+      "https://codeload.github.com/yaoshining/codey/tar.gz/$REVISION" -o "$archive"
+    # Drain the tar stream so gzip checks the whole download, even though Git reads only the header.
+    archive_revision="$(gzip -dc "$archive" | { git get-tar-commit-id && cat >/dev/null; })" ||
+      fail "Cannot read the archive commit."
+    [[ "$archive_revision" = "$REVISION" ]] || fail "Downloaded archive does not match $REVISION."
+    mkdir "$STAGE/checkout"
+    tar -xzf "$archive" --strip-components 1 -C "$STAGE/checkout"
+    printf '%s\n' "$REVISION" > "$STAGE/checkout/.codey-source-revision"
+  else
+    git init -q "$STAGE/checkout"
+    git -C "$STAGE/checkout" fetch --quiet --depth 1 https://github.com/yaoshining/codey.git "$REVISION"
+    git -C "$STAGE/checkout" checkout --quiet --detach FETCH_HEAD
+    [[ "$(git -C "$STAGE/checkout" rev-parse HEAD)" = "$REVISION" ]] || fail "Downloaded checkout does not match $REVISION."
+  fi
   (cd "$STAGE/checkout" && npm ci --ignore-scripts --no-audit --no-fund)
   run_install_check "$STAGE/checkout/codey/hydrate-model-data.mjs"
   run_install_check "$STAGE/checkout/codey/smoke.mjs"
