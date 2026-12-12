@@ -41,6 +41,10 @@ Replace `FULL_COMMIT_SHA` below with the reviewed 40-character commit. Use the s
 (set -o pipefail; curl -fsSL https://raw.githubusercontent.com/yaoshining/codey/FULL_COMMIT_SHA/codey/install.sh | bash -s -- FULL_COMMIT_SHA) && export PATH="$HOME/.local/bin:$PATH"
 ```
 
+If GitHub's Git fetch hangs or fails (for example, `early EOF`), run the same pinned installer with `CODEY_SOURCE_ARCHIVE=1` set on the Bash side of the pipe: replace `| bash -s` with `| CODEY_SOURCE_ARCHIVE=1 bash -s`. This requests the pinned source tarball from GitHub instead of fetching Git objects. The installer checks the archive's commit ID and runs the same install smoke checks before switching the launchers. The npm downloads are still required.
+
+If you already downloaded the pinned archive from GitHub (for example with aria2), pass its absolute file path as `CODEY_SOURCE_ARCHIVE_FILE` to the installer instead. Use a trusted source archive; the installer checks its embedded commit ID and does not download the archive again. npm downloads are still required.
+
 The final `export` enables the command in the current terminal. The installer adds the same PATH entry to zsh's `${ZDOTDIR:-$HOME}/.zshrc`, or Bash's `.bashrc` and first active login profile. Other shells receive a PATH instruction. Existing file contents are preserved, and rerunning the same installation does not duplicate the PATH entry.
 
 The installer places an isolated checkout at `~/.local/share/codey/<commit>` and creates `codey` and `codey-t3` symlinks in `~/.local/bin`. Before updating the links, it runs `codey/smoke.mjs` with a temporary HOME containing distinct fake Pi and Codey models. It checks version output and verifies that read-only RPC selects the Codey model through either Codey entry and the Pi model through stock Pi. A SHA-256 comparison checks that the Codey entries leave the Pi fixture untouched. The check uses offline mode, blocks sockets and sends no prompt.
