@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const wrapper = join(repository, "codey/bin/codey");
@@ -127,7 +128,9 @@ const args = [...original];
 let cwd = process.cwd();
 if (args[0] === "-C") { args.shift(); cwd = args.shift(); }
 const command = args.shift();
-if (command === "init") {
+if (command === "get-tar-commit-id") {
+	process.stdout.write(process.env.CODEY_TEST_ARCHIVE_REVISION);
+} else if (command === "init") {
 	mkdirSync(join(args.at(-1), ".git"), { recursive: true });
 } else if (command === "fetch") {
 	writeFileSync(join(cwd, ".git/fetched"), args.at(-1));
@@ -151,6 +154,16 @@ if (process.env.CODEY_TEST_NPM_FAIL === "1") process.exit(43);
 console.error("npm warn fixture dependency warning");
 mkdirSync("node_modules", { recursive: true });
 `,
+	);
+	writeFileSync(
+		join(fakebin, "curl"),
+		`#!${process.execPath}
+import { appendFileSync, copyFileSync } from "node:fs";
+const args = process.argv.slice(2);
+appendFileSync(process.env.CODEY_TEST_LOG, JSON.stringify({ command: "curl", args }) + "\\n");
+copyFileSync(process.env.CODEY_TEST_ARCHIVE, args.at(-1));
+`,
+		{ mode: 0o755 },
 	);
 	chmodSync(join(fakebin, "git"), 0o755);
 	chmodSync(join(fakebin, "npm"), 0o755);
@@ -433,4 +446,24 @@ test("Bash installation updates its active login profile and interactive rc", (t
 		assert.equal(bash.status, 0, bash.stderr);
 		assert.equal(bash.stdout, `${join(binDir, "codey")}\n0.1.0\n`);
 	}
+});
+
+test("archive installer rejects a mismatched revision without changing the launcher", (t) => {
+	const { directory, installDir, binDir, run, commands } = installFixture(t);
+	const previous = "123456789abcdef0123456789abcdef012345678";
+	const installed = run(previous);
+	assert.equal(installed.status, 0, installed.stderr);
+	const target = readlinkSync(join(binDir, "codey"));
+	const archive = join(directory, "dummy.tar.gz");
+	writeFileSync(archive, gzipSync(""));
+	const result = run(revision, {
+		CODEY_SOURCE_ARCHIVE: "1",
+		CODEY_TEST_ARCHIVE: archive,
+		CODEY_TEST_ARCHIVE_REVISION: previous,
+	});
+	assert.notEqual(result.status, 0);
+	assert.match(result.stderr, /Downloaded archive does not match/);
+	assert.equal(readlinkSync(join(binDir, "codey")), target);
+	assert.equal(existsSync(join(installDir, revision)), false);
+	assert.equal(commands().filter(({ command, args }) => command === "git" && args.includes("fetch")).length, 1);
 });
