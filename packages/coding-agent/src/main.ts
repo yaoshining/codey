@@ -762,11 +762,24 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	// the target session cwd is known. The startup-cwd settings manager is used only for
 	// sessionDir lookup during session selection.
 	const envSessionDir = process.env[ENV_SESSION_DIR];
-	const sessionDir =
+	const explicitSessionDir =
 		(parsed.sessionDir ? normalizePath(parsed.sessionDir) : undefined) ??
-		(envSessionDir ? expandTildePath(envSessionDir) : undefined) ??
-		startupSettingsManager.getSessionDir();
-	let sessionManager = await createSessionManager(parsed, cwd, sessionDir, startupSettingsManager);
+		(envSessionDir ? expandTildePath(envSessionDir) : undefined);
+	const sessionDir = explicitSessionDir ?? startupSettingsManager.getSessionDir();
+	// A local Codey session can wait for the existing runtime trust resolver (including extension
+	// vetoes). Do not look up or mutate sessions in a project-configured directory before that decision.
+	// Explicit session selections still establish the target cwd before resolving its trust.
+	const deferLocalSession =
+		isCodey &&
+		!parsed.noSession &&
+		!parsed.help &&
+		parsed.listModels === undefined &&
+		!parsed.session &&
+		!parsed.fork &&
+		!parsed.resume;
+	let sessionManager = deferLocalSession
+		? SessionManager.inMemory(cwd)
+		: await createSessionManager(parsed, cwd, sessionDir, startupSettingsManager);
 	const missingSessionCwdIssue = getMissingSessionCwdIssue(sessionManager, cwd);
 	if (missingSessionCwdIssue) {
 		if (appMode === "interactive") {
@@ -792,13 +805,13 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			process.exit(1);
 		}
 	}
-	if (parsed.name !== undefined) {
-		const name = normalizeSessionName(parsed.name);
-		if (name === undefined) {
-			console.error(chalk.red("Error: --name requires a non-empty value"));
-			process.exit(1);
-		}
-		sessionManager.appendSessionInfo(name);
+	const sessionName = parsed.name === undefined ? undefined : normalizeSessionName(parsed.name);
+	if (parsed.name !== undefined && sessionName === undefined) {
+		console.error(chalk.red("Error: --name requires a non-empty value"));
+		process.exit(1);
+	}
+	if (!deferLocalSession && sessionName !== undefined) {
+		sessionManager.appendSessionInfo(sessionName);
 	}
 	time("createSessionManager");
 
@@ -895,6 +908,15 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			},
 		});
 		const { settingsManager, modelRuntime, resourceLoader } = services;
+		if (isInitialRuntime && deferLocalSession) {
+			sessionManager = await createSessionManager(
+				parsed,
+				cwd,
+				explicitSessionDir ?? settingsManager.getSessionDir(),
+				settingsManager,
+			);
+			if (sessionName !== undefined) sessionManager.appendSessionInfo(sessionName);
+		}
 		const diagnostics: AgentSessionRuntimeDiagnostic[] = [
 			...projectTrustDiagnostics,
 			...services.diagnostics,

@@ -418,3 +418,26 @@ test("project resources use one layout and the same Codey trust decision", (t) =
 	assert.ok(piCommands.some(({ name }) => name === "skill:legacy"));
 	assert.ok(!piCommands.some(({ name }) => name === "skill:primary"));
 });
+
+// yaoshining/y3code#34, Codey #90: decide trust before selecting local sessions.
+for (const layout of [".codey", ".pi"]) {
+	test(`first trust decision selects the right session directory (${layout})`, (t) => {
+		const context = fixture(t);
+		const codey = seed(context, "codey", context.agent);
+		const projectDir = join(context.directory, "project-sessions");
+		const project = session(context, projectDir, "project", codey.provider, codey.model);
+		json(join(context.cwd, layout, "settings.json"), { sessionDir: projectDir });
+		const hook = join(context.directory, "trust-hook.ts");
+		// Use the same preflight trust resolver as the interactive selector without a TTY or model call.
+		writeFileSync(hook, 'export default (pi) => pi.on("project_trust", () => ({ trusted: "yes" }));\n');
+		const args = ["--continue", "-e", hook];
+		assert.equal(rpc(context, { args }).state.sessionFile, project.file);
+		assert.ok(!existsSync(join(context.agent, "trust.json")), "one-launch trust must not persist");
+		assert.equal(rpc(context, { args: ["--continue"] }).state.sessionFile, codey.saved.file);
+		writeFileSync(hook, 'export default (pi) => pi.on("project_trust", () => ({ trusted: "no" }));\n');
+		assert.equal(rpc(context, { args }).state.sessionFile, codey.saved.file);
+		json(join(context.agent, "trust.json"), { [context.cwd]: true });
+		assert.equal(rpc(context, { args }).state.sessionFile, codey.saved.file, "extension veto must win before session lookup");
+		assert.equal(rpc(context, { args: ["--continue", "--approve"] }).state.sessionFile, project.file);
+	});
+}

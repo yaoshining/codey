@@ -84,6 +84,7 @@ type ReloadCommandContext = {
 	themeController: { applyFromSettings: () => Promise<void> };
 	resetExtensionUI: () => void;
 	rebuildChatFromMessages: () => void;
+	renderProjectTrustWarningIfNeeded: () => void;
 	setupAutocompleteProvider: () => void;
 	setupExtensionShortcuts: (runner: unknown) => void;
 	showLoadedResources: (options: unknown) => void;
@@ -158,6 +159,7 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 		builtInHeader: overrides.builtInHeader,
 		resetExtensionUI: overrides.resetExtensionUI ?? (() => {}),
 		rebuildChatFromMessages: overrides.rebuildChatFromMessages ?? (() => {}),
+		renderProjectTrustWarningIfNeeded: overrides.renderProjectTrustWarningIfNeeded ?? (() => {}),
 		setupAutocompleteProvider: overrides.setupAutocompleteProvider ?? (() => {}),
 		setupExtensionShortcuts: overrides.setupExtensionShortcuts ?? (() => {}),
 		showLoadedResources: overrides.showLoadedResources ?? (() => {}),
@@ -432,12 +434,15 @@ describe("regression #5943: session_start transient UI", () => {
 			rebuildChatFromMessages: () => {
 				events.push(`rebuild:${context.hideThinkingBlock}`);
 			},
+			renderProjectTrustWarningIfNeeded: () => {
+				events.push("trust-warning");
+			},
 		});
 
 		await interactiveModePrototype.handleReloadCommand.call(context);
 
 		expect(context.hideThinkingBlock).toBe(true);
-		expect(events).toEqual(["reload", "rebuild:true", "start:true"]);
+		expect(events).toEqual(["reload", "rebuild:true", "trust-warning", "start:true"]);
 	});
 
 	it("keeps the reload blocker focused until async reload completes", async () => {

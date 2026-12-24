@@ -6948,6 +6948,7 @@ export class InteractiveMode {
 			this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
 			this.outputPad = this.settingsManager.getOutputPad();
 			this.rebuildChatFromMessages();
+			this.renderProjectTrustWarningIfNeeded();
 			chatRestoredBeforeSessionStart = true;
 		};
 
