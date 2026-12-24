@@ -321,7 +321,6 @@ export function parseArgs(args: string[]): Args {
 }
 
 export function printHelp(extensionFlags?: ExtensionFlag[], commandName?: string): void {
-	// Codey changes presentation only; Pi's runtime identity and project paths stay intact.
 	const codeyHelp = commandName !== undefined;
 	const helpName = commandName ?? APP_NAME;
 	const selfUpdateName = commandName ?? "pi";
@@ -362,7 +361,15 @@ ${chalk.bold("Commands:")}
   ${helpName} mcp <command>             Manage MCP servers
   ${helpName} <command> --help          Show help for install/remove/uninstall/update/list/config/auth/mcp
 
-${chalk.bold("Options:")}
+${
+	codeyHelp
+		? `
+Project configuration: .codey/ takes precedence. If absent, Codey uses .pi/ for compatibility.
+To migrate, move your Codey project configuration to .codey/ yourself. Trust the project folder with /trust.
+
+`
+		: ""
+}${chalk.bold("Options:")}
   --provider <name>              Provider to search for --model (requires --model)
   --model <pattern>              Model pattern or ID (supports "provider/id" and optional ":<thinking>")
   --api-key <key>                API key (defaults to env vars)

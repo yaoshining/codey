@@ -59,12 +59,12 @@ import { spawn } from "child_process";
 import {
 	APP_NAME,
 	APP_TITLE,
-	CONFIG_DIR_NAME,
 	detectInstallChange,
 	getAgentDir,
 	getAuthPath,
 	getDebugLogPath,
 	getDocsPath,
+	getProjectConfigDir,
 	usesDefaultAgentDir,
 	VERSION,
 } from "../../config.ts";
@@ -512,7 +512,7 @@ export interface InteractiveModeOptions {
 	startupDiagnostics?: AgentSessionRuntimeDiagnostic[];
 	/** Warning message if session model couldn't be restored */
 	modelFallbackMessage?: string;
-	/** Cwd to trust after reload if it gained a .pi directory during this implicitly trusted session. */
+	/** Cwd to trust after reload if it gained project resources during this implicitly trusted session. */
 	autoTrustOnReloadCwd?: string;
 	/** Initial message to send on startup (can include @file content) */
 	initialMessage?: string;
@@ -4619,7 +4619,7 @@ export class InteractiveMode {
 				() =>
 					theme.fg(
 						"warning",
-						`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored. Use /trust to save a trust decision, then restart ${this.options.branding?.commandName ?? "pi"}.`,
+						`This project is not trusted. Resources in ${path.basename(getProjectConfigDir(this.sessionManager.getCwd()))} and packages are ignored. Use /trust to save a trust decision, then restart ${this.options.branding?.commandName ?? "pi"}.`,
 					),
 				1,
 				0,

@@ -1,6 +1,6 @@
 // Add Codey's extension to Pi's source entry without changing Pi's launcher.
 import { setupCli } from "../packages/coding-agent/src/cli/setup.ts";
-import { VERSION } from "../packages/coding-agent/src/config.ts";
+import { enableCodeyProjectConfig, VERSION } from "../packages/coding-agent/src/config.ts";
 import { main } from "../packages/coding-agent/src/main.ts";
 import { branding } from "./branding.mjs";
 import askUser from "./extensions/ask-user.mjs";
@@ -14,6 +14,7 @@ import toolSearchStatus from "./extensions/tool-search-status.mjs";
 import worktree from "./extensions/worktree.mjs";
 import { runWorktree } from "./worktree.mjs";
 
+enableCodeyProjectConfig();
 const args = process.argv.slice(2);
 // Y3 also supplies an inert RPC launch for older Codey versions that do not recognize the probe.
 const passiveRpcProbe = ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "--no-mcp", "--no-approve", "--offline"];

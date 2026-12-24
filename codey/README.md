@@ -2,9 +2,13 @@
 
 `codey` starts this repository's Pi CLI with its own default user directory, `~/.codey/agent`. The wrapper preserves arguments, working directory, input, output, exit status and signals. It sets directory overrides and a private help-display marker for the child process. Only the root and authentication help printers have inherited source changes; package names, lockfiles and the runtime identity remain unchanged.
 
-`codey --help` and `codey auth --help` use the Codey command name and effective directory. Internal `APP_NAME` remains `pi`: the interactive interface, other subcommand help and OAuth may still display Pi. MCP's automatic choice between client metadata documents and dynamic client registration remains Pi's original behavior. Project settings, extensions and trust checks continue to use project `.pi`.
+`codey --help` and `codey auth --help` use the Codey command name and effective directory. Internal `APP_NAME` remains `pi`: the interactive interface, other subcommand help and OAuth may still display Pi. MCP's automatic choice between client metadata documents and dynamic client registration remains Pi's original behavior.
 
 ## User directories and explicit sharing
+
+For project configuration, Codey uses `.codey/` in the working directory. If it is absent, Codey uses the entire legacy `.pi/` directory instead. Both layouts require the same project trust decision. When both are present, only `.codey/` is loaded, even if it is empty. `.agents/skills/` discovery is unchanged.
+
+To migrate, move the Codey project files into `.codey/` yourself, or copy them if you still use Pi in that checkout. Review existing files in `.codey/` before copying. Restart Codey after moving directories, and use `/trust` if the folder has no saved decision. Codey never moves or rewrites repository files as part of this migration. Native Pi still uses `.pi/`.
 
 The default Codey invocation does not inspect, copy or migrate `~/.pi/agent`. It starts with separate Codey settings, credentials, sessions and `trust.json`. An ordinary `pi` invocation from an independent shell keeps its original directory and help. No shell alias or global Pi package is replaced.
 
@@ -65,7 +69,7 @@ cd /path/to/project
 codey
 ```
 
-All Pi options remain available. Run `codey --help` for usage. `codey --version` and its compatibility alias `codey --codey-version` report the Codey version shown in the terminal. `codey --pi-version` reports the underlying Pi runtime version. Updating Codey means rerunning the installer with a new reviewed commit. Pi's inherited `update` command is not a Codey checkout updater. Prior checkouts remain available for rollback by rerunning the installer with their commit. Project-local `.pi` paths and the MCP OAuth identity remain compatible with Pi. `/bug` still reports to the upstream Pi project, and Pi runtime release notices refer to upstream releases.
+All Pi options remain available. Run `codey --help` for usage. `codey --version` and its compatibility alias `codey --codey-version` report the Codey version shown in the terminal. `codey --pi-version` reports the underlying Pi runtime version. Updating Codey means rerunning the installer with a new reviewed commit. Pi's inherited `update` command is not a Codey checkout updater. Prior checkouts remain available for rollback by rerunning the installer with their commit. The MCP OAuth identity remains compatible with Pi. `/bug` still reports to the upstream Pi project, and Pi runtime release notices refer to upstream releases.
 
 To uninstall, remove the `~/.local/bin/codey` and `~/.local/bin/codey-t3` symlinks and the Codey checkout directory, then remove the `# Codey CLI path` line and following export from the shell startup files. Pi's settings and any separately installed `pi` are unaffected.
 
@@ -128,7 +132,7 @@ npm run check
 
 The wrapper uses the same source resolver as `pi-test.sh`, with a file URL so installation paths can contain spaces and URL metacharacters. Unlike the development helper, it does not consume the special `--no-env` argument. The existing `pi-test.sh` and `pi-test.ps1` are unchanged. Run `node codey/smoke.mjs` to repeat the installation's isolated RPC check.
 
-Tests cover argument and stream forwarding, cwd, exit status, process signals, symlinks, installation failures, repeat installation and shell PATH setup. Real CLI tests use temporary HOME directories, distinct fake credentials/models/sessions, old-tree hashes and metadata, explicit overrides, project `.pi` trust, resource loading and HTML export. No prompt is sent. The MCP tests invoke real `codey mcp login` against in-memory responses for both metadata-document-only and dynamic-registration-only servers; fake browser launchers complete only local callbacks and external sockets are blocked. To test an installed copy, run `CODEY_TEST_BIN="$HOME/.local/bin/codey" node --test codey/test/runtime.test.mjs codey/test/mcp-oauth.test.mjs`.
+Tests cover argument and stream forwarding, cwd, exit status, process signals, symlinks, installation failures, repeat installation and shell PATH setup. Real CLI tests use temporary HOME directories, distinct fake credentials/models/sessions, old-tree hashes and metadata, explicit overrides, project configuration precedence and trust, resource loading and HTML export. No prompt is sent. The MCP tests invoke real `codey mcp login` against in-memory responses for both metadata-document-only and dynamic-registration-only servers; fake browser launchers complete only local callbacks and external sockets are blocked. To test an installed copy, run `CODEY_TEST_BIN="$HOME/.local/bin/codey" node --test codey/test/runtime.test.mjs codey/test/mcp-oauth.test.mjs`.
 
 To reproduce CI from a clean checkout: run `npm ci --ignore-scripts`, `node codey/hydrate-model-data.mjs`, `npm run build:offline`, then `npm run check`. This tests the same model metadata as the installer without regenerating it from live catalogs.
 

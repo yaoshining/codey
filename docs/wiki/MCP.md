@@ -2,7 +2,7 @@
 
 [返回手册](README.md)
 
-普通 Codey 的用户级 MCP 服务默认配置在 `~/.codey/agent/mcp.json`。项目级配置使用 `.pi/mcp.json`，受项目可信规则限制。运行 `/mcp` 查看状态、登录或重连。 [MCP CLI 帮助](../../packages/coding-agent/docs/mcp.md)
+普通 Codey 的用户级 MCP 服务默认配置在 `~/.codey/agent/mcp.json`。项目级配置使用 `.codey/mcp.json`，仅在 `.codey/` 不存在时回退到 `.pi/mcp.json`。两种路径都要求信任项目。运行 `/mcp` 查看状态、登录或重连。 [MCP CLI 帮助](../../packages/coding-agent/docs/mcp.md)
 
 ## 添加直连 HTTPS 服务
 

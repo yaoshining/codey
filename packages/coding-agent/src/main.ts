@@ -631,6 +631,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
 	const branding = options?.branding;
 	const commandName = branding?.commandName;
+	const isCodey = commandName === "codey";
 	const projectTrustDescription = branding?.projectTrustDescription;
 	const offlineMode = args.includes("--offline") || isTruthyEnvFlag(process.env.PI_OFFLINE);
 	if (offlineMode) {
@@ -732,11 +733,16 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	validateForkFlags(parsed);
 	validateSessionIdFlags(parsed);
 
-	// Run migrations (pass cwd for project-local migrations)
-	const { migratedAuthProviders: migratedProviders, deprecationWarnings } = runMigrations(cwd);
+	// Codey never mutates a project's legacy commands during startup.
+	const { migratedAuthProviders: migratedProviders, deprecationWarnings } = runMigrations(isCodey ? undefined : cwd);
 	time("runMigrations");
 
-	const startupSettingsManager = SettingsManager.create(cwd, agentDir);
+	const trustStore = new ProjectTrustStore(agentDir);
+	const defaultProjectTrust = bootstrapSettingsManager.getDefaultProjectTrust();
+	const startupSettingsManager = SettingsManager.create(cwd, agentDir, {
+		projectTrusted:
+			!isCodey || (parsed.projectTrustOverride ?? trustStore.get(cwd) ?? defaultProjectTrust === "always"),
+	});
 	const startupSettingsDiagnostics = collectSettingsDiagnostics(startupSettingsManager);
 
 	// Experimental first-time setup: analytics opt-in.
@@ -796,10 +802,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}
 	time("createSessionManager");
 
-	const trustStore = new ProjectTrustStore(agentDir);
 	const sessionCwd = sessionManager.getCwd();
 	const autoTrustOnReloadCwd =
-		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
+		!isCodey && parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
 			? sessionCwd
 			: undefined;
 	const trustPromptMode: AppMode = parsed.help || parsed.listModels !== undefined ? "print" : appMode;
@@ -834,7 +839,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			parsed.projectTrustOverride === undefined && cachedProjectTrust === undefined && hasTrustRequiringResources;
 		const projectTrusted = shouldResolveProjectTrust
 			? false
-			: (cachedProjectTrust ?? parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringResources);
+			: (cachedProjectTrust ??
+				parsed.projectTrustOverride ??
+				trustStore.get(cwd) ??
+				(isCodey ? defaultProjectTrust === "always" : !hasTrustRequiringResources));
 		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
 		const services = await createAgentSessionServices({
 			cwd,
