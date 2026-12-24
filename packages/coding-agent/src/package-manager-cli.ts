@@ -9,7 +9,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { ModelsError } from "@earendil-works/pi-ai";
 import { Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
 import chalk from "chalk";
@@ -24,6 +24,7 @@ import {
 	getAgentDir,
 	getConfiguredSelfUpdateArgv,
 	getPackageDir,
+	getProjectConfigDir,
 	getSelfUpdateCommand,
 	getSelfUpdateUnavailableInstruction,
 	makeConfiguredSelfUpdateCommand,
@@ -339,7 +340,7 @@ Without -l, starts in global settings (${commandName === APP_NAME ? `~/${CONFIG_
 Press Tab in the TUI to switch between global and project-local modes.
 
 Options:
-  -l, --local       Edit project overrides (${CONFIG_DIR_NAME}/settings.json)
+  -l, --local       Edit project overrides (${basename(getProjectConfigDir(process.cwd()))}/settings.json)
   -a, --approve     Trust project-local files for this command with -l
   -na, --no-approve Ignore project-local files for this command with -l
 `);
@@ -354,7 +355,7 @@ function printPackageCommandHelp(command: PackageCommand, commandName: string): 
 Install a package and add it to settings.
 
 Options:
-  -l, --local       Install project-locally (${CONFIG_DIR_NAME}/settings.json)
+  -l, --local       Install project-locally (${basename(getProjectConfigDir(process.cwd()))}/settings.json)
   -a, --approve     Trust project-local files for this command
   -na, --no-approve Ignore project-local files for this command
 
@@ -376,7 +377,7 @@ Remove a package and its source from settings.
 Alias: ${commandName} uninstall <source> [-l]
 
 Options:
-  -l, --local       Remove from project settings (${CONFIG_DIR_NAME}/settings.json)
+  -l, --local       Remove from project settings (${basename(getProjectConfigDir(process.cwd()))}/settings.json)
   -a, --approve     Trust project-local files for this command
   -na, --no-approve Ignore project-local files for this command
 

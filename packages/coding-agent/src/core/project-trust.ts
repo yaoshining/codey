@@ -1,4 +1,4 @@
-import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
+import { APP_NAME, getProjectConfigDir } from "../config.ts";
 import { emitProjectTrustEvent } from "./extensions/runner.ts";
 import type { LoadExtensionsResult, ProjectTrustContext } from "./extensions/types.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
@@ -32,7 +32,7 @@ async function selectProjectTrustOption(
 ): Promise<ProjectTrustOption | undefined> {
 	const description =
 		projectTrustDescription ??
-		`This allows ${commandName} to load ${CONFIG_DIR_NAME} settings and resources, install missing project packages, and execute project extensions.`;
+		`This allows ${commandName} to load ${getProjectConfigDir(cwd)} settings and resources, install missing project packages, and execute project extensions.`;
 	const options = getProjectTrustOptions(cwd, { includeSessionOnly: true });
 	const selected = await ctx.ui.select(
 		`Trust project folder?\n${cwd}\n\n${description}`,

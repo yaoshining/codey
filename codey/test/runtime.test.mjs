@@ -337,16 +337,107 @@ test("session overrides retain Codey, legacy and command-line precedence", (t) =
 	}
 });
 
-test("project .pi extensions remain subject to the upstream trust gate", (t) => {
+// yaoshining/y3code#34
+test("project resources use one layout and the same Codey trust decision", (t) => {
 	const context = fixture(t);
-	const directory = join(context.cwd, ".pi/extensions");
-	mkdirSync(directory, { recursive: true });
-	writeFileSync(
-		join(directory, "probe.ts"),
-		'export default function (pi) { pi.registerFlag("project-probe", { type: "boolean", description: "Synthetic project extension" }); }\n',
+	const codey = seed(context, "codey", context.agent);
+	seed(context, "pi", context.legacy);
+	const legacy = join(context.cwd, ".pi");
+	const primary = join(context.cwd, ".codey");
+	function resources(dir, label) {
+		const sessionDir = join(context.directory, `${label}-sessions`);
+		const saved = session(context, sessionDir, label, codey.provider, codey.model);
+		json(join(dir, "settings.json"), { sessionDir });
+		json(join(dir, "mcp.json"), { mcpServers: { [label]: { command: "unused", enabled: false } } });
+		mkdirSync(join(dir, "prompts"), { recursive: true });
+		writeFileSync(join(dir, "prompts", "polish-drafts.md"), `---\ndescription: ${label} prompt\n---\nPolish this draft.\n`);
+		mkdirSync(join(dir, "skills", label), { recursive: true });
+		writeFileSync(join(dir, "skills", label, "SKILL.md"), `---\nname: ${label}\ndescription: Test skill\n---\nInstructions.\n`);
+		mkdirSync(join(dir, "extensions"), { recursive: true });
+		writeFileSync(
+			join(dir, "extensions", "probe.ts"),
+			`export default function (pi) { pi.registerFlag("${label}-probe", { type: "boolean", description: "Synthetic project extension" }); }\n`,
+		);
+		return saved.file;
+	}
+	function mcpServers() {
+		return JSON.parse(run(context, ["mcp", "list", "--json"]).stdout).servers.map(({ name }) => name);
+	}
+	function commands(options = {}) {
+		const result = run(context, ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools"], {
+			...options,
+			input: '{"id":"catalog","type":"get_commands"}\n',
+		});
+		const response = JSON.parse(result.stdout.trim());
+		assert.equal(response.success, true, result.stdout);
+		return response.data.commands.filter(({ source }) => source === "prompt" || source === "skill");
+	}
+	const help = ["--help", "--no-mcp"];
+	const legacySession = resources(legacy, "legacy");
+	mkdirSync(join(legacy, "commands"));
+	writeFileSync(join(legacy, "commands", "old.md"), "Do not migrate this file.\n");
+	const before = tree(legacy);
+
+	assert.deepEqual(commands(), []);
+	assert.doesNotMatch(run(context, help).stdout, /--legacy-probe/);
+	assert.deepEqual(tree(legacy), before, "Codey startup must not migrate untrusted project files");
+	json(join(context.agent, "trust.json"), { [context.cwd]: true });
+	assert.deepEqual(commands().map(({ name }) => name), ["polish-drafts", "skill:legacy"]);
+	assert.match(run(context, help).stdout, /--legacy-probe/);
+	assert.deepEqual(mcpServers(), ["legacy"]);
+	assert.equal(rpc(context, { args: ["--continue"] }).state.sessionFile, legacySession);
+
+	// Presence, not a per-resource fallback: even an empty .codey wins.
+	mkdirSync(primary);
+	assert.deepEqual(commands(), []);
+	const primarySession = resources(primary, "primary");
+	const agentsSkill = join(context.cwd, ".agents", "skills", "shared");
+	mkdirSync(agentsSkill, { recursive: true });
+	writeFileSync(join(agentsSkill, "SKILL.md"), "---\nname: shared\ndescription: Shared skill\n---\nInstructions.\n");
+	assert.deepEqual(
+		commands().map(({ name, description }) => [name, description]).sort(),
+		[["polish-drafts", "primary prompt"], ["skill:primary", "Test skill"], ["skill:shared", "Shared skill"]],
 	);
-	const args = ["--help", "--no-skills", "--no-prompt-templates", "--no-themes"];
-	assert.ok(run(context, [...args, "--approve"]).stdout.includes("--project-probe"));
-	assert.equal(run(context, [...args, "--no-approve"]).stdout.includes("--project-probe"), false);
-	assert.equal(existsSync(join(context.home, ".pi")), false);
+	const primaryHelp = run(context, help).stdout;
+	assert.match(primaryHelp, /--primary-probe/);
+	assert.doesNotMatch(primaryHelp, /--legacy-probe/);
+	assert.deepEqual(mcpServers(), ["primary"]);
+	assert.equal(rpc(context, { args: ["--continue"] }).state.sessionFile, primarySession);
+
+	json(join(context.agent, "trust.json"), { [context.cwd]: false });
+	assert.deepEqual(commands(), []);
+	assert.deepEqual(mcpServers(), []);
+	assert.equal(rpc(context, { args: ["--continue"] }).state.sessionFile, codey.saved.file);
+	assert.doesNotMatch(run(context, help).stdout, /--primary-probe|--legacy-probe/);
+	assert.ok(existsSync(join(legacy, "commands", "old.md")), "Codey must not migrate legacy project commands");
+	assert.ok(!existsSync(join(legacy, "prompts", "old.md")));
+
+	json(join(context.legacy, "trust.json"), { [context.cwd]: true });
+	const piCommands = commands({ command: "pi" });
+	assert.equal(piCommands.find(({ name }) => name === "polish-drafts")?.description, "legacy prompt");
+	assert.ok(piCommands.some(({ name }) => name === "skill:legacy"));
+	assert.ok(!piCommands.some(({ name }) => name === "skill:primary"));
 });
+
+// yaoshining/y3code#34, Codey #90: decide trust before selecting local sessions.
+for (const layout of [".codey", ".pi"]) {
+	test(`first trust decision selects the right session directory (${layout})`, (t) => {
+		const context = fixture(t);
+		const codey = seed(context, "codey", context.agent);
+		const projectDir = join(context.directory, "project-sessions");
+		const project = session(context, projectDir, "project", codey.provider, codey.model);
+		json(join(context.cwd, layout, "settings.json"), { sessionDir: projectDir });
+		const hook = join(context.directory, "trust-hook.ts");
+		// Use the same preflight trust resolver as the interactive selector without a TTY or model call.
+		writeFileSync(hook, 'export default (pi) => pi.on("project_trust", () => ({ trusted: "yes" }));\n');
+		const args = ["--continue", "-e", hook];
+		assert.equal(rpc(context, { args }).state.sessionFile, project.file);
+		assert.ok(!existsSync(join(context.agent, "trust.json")), "one-launch trust must not persist");
+		assert.equal(rpc(context, { args: ["--continue"] }).state.sessionFile, codey.saved.file);
+		writeFileSync(hook, 'export default (pi) => pi.on("project_trust", () => ({ trusted: "no" }));\n');
+		assert.equal(rpc(context, { args }).state.sessionFile, codey.saved.file);
+		json(join(context.agent, "trust.json"), { [context.cwd]: true });
+		assert.equal(rpc(context, { args }).state.sessionFile, codey.saved.file, "extension veto must win before session lookup");
+		assert.equal(rpc(context, { args: ["--continue", "--approve"] }).state.sessionFile, project.file);
+	});
+}

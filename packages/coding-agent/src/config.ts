@@ -604,6 +604,28 @@ export const PACKAGE_NAME: string = pkg.name || "@earendil-works/pi-coding-agent
 export const APP_NAME: string = piConfigName || "pi";
 export const APP_TITLE: string = piConfigName ? APP_NAME : "π";
 export const CONFIG_DIR_NAME: string = pkg.piConfig?.configDir || ".pi";
+
+let codeyProjectConfig = false;
+const codeyProjectDirs = new Map<string, string>();
+
+/** Select Codey's project layout for this process without changing Pi's user directory. */
+export function enableCodeyProjectConfig(): void {
+	codeyProjectConfig = true;
+}
+
+/** Use a single project directory; a present .codey entry shadows the entire legacy .pi tree. */
+export function getProjectConfigDir(cwd: string): string {
+	if (!codeyProjectConfig) return join(cwd, CONFIG_DIR_NAME);
+	const root = resolve(cwd);
+	const cached = codeyProjectDirs.get(root);
+	if (cached !== undefined) return cached;
+	const primary = join(root, ".codey");
+	const legacy = join(root, ".pi");
+	const selected = !existsSync(primary) && existsSync(legacy) ? legacy : primary;
+	// Keep settings and resources on the same layout for the lifetime of the process.
+	codeyProjectDirs.set(root, selected);
+	return selected;
+}
 export const VERSION: string = pkg.version || "0.0.0";
 
 // e.g., PI_CODING_AGENT_DIR or TAU_CODING_AGENT_DIR

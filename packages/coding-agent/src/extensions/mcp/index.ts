@@ -38,7 +38,7 @@ import {
 } from "@earendil-works/pi-mcp";
 import type { SelectItem } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
-import { getAgentDir } from "../../config.ts";
+import { getAgentDir, getProjectConfigDir } from "../../config.ts";
 import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
@@ -873,7 +873,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			...overridden.map((line) => `overridden: ${line}`),
 		];
 
-		const serversMenu = (): McpMenu => ({
+		const serversMenu = (cwd: string): McpMenu => ({
 			title: "MCP servers",
 			error: notices().join("\n") || undefined,
 			items: [...servers]
@@ -883,7 +883,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					label: server.entry.name,
 					description: `${describeState(server)} · ${exposureOf(server.entry)} · ${server.entry.override ? "global, project override" : (server.entry.scope ?? server.entry.source)}`,
 				})),
-			empty: `No MCP servers configured. Add them to ${resolve(getAgentDir(), "mcp.json")} or .pi/mcp.json.`,
+			empty: `No MCP servers configured. Add them to ${resolve(getAgentDir(), "mcp.json")} or ${join(getProjectConfigDir(cwd), "mcp.json")}.`,
 			confirmLabel: "manage",
 			cancelLabel: "close",
 		});
@@ -1080,7 +1080,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		};
 		const manage = async (ui: McpUi, ctx: ExtensionContext) => {
 			for (;;) {
-				const name = await ui.menu(serversMenu, subscribe);
+				const name = await ui.menu(() => serversMenu(ctx.cwd), subscribe);
 				if (!name) return;
 				for (;;) {
 					const action = await ui.menu(() => serverMenu(name), subscribe);
@@ -1095,9 +1095,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		// Subcommands and plain status (no TUI)
 		// ---------------------------------------------------------------------------------------
 
-		const formatStatus = (): string => {
+		const formatStatus = (cwd: string): string => {
 			if (servers.length === 0 && configErrors.length === 0 && overridden.length === 0) {
-				return `No MCP servers configured. Add them to ${resolve(getAgentDir(), "mcp.json")} or .pi/mcp.json.`;
+				return `No MCP servers configured. Add them to ${resolve(getAgentDir(), "mcp.json")} or ${join(getProjectConfigDir(cwd), "mcp.json")}.`;
 			}
 			const lines = servers.map((server) => {
 				const { name } = server.entry;
@@ -1384,7 +1384,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					if (ctx.mode === "tui") await showMcpManager(ctx, (ui) => manage(ui, ctx));
 					else {
 						await pending;
-						ctx.ui.notify(formatStatus(), "info");
+						ctx.ui.notify(formatStatus(ctx.cwd), "info");
 					}
 					return;
 				}

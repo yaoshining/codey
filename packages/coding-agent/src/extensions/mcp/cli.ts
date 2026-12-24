@@ -8,7 +8,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import chalk from "chalk";
-import { APP_NAME, CONFIG_DIR_NAME } from "../../config.ts";
+import { APP_NAME, CONFIG_DIR_NAME, getProjectConfigDir } from "../../config.ts";
 import { validateMcpServerConfig } from "../../core/mcp-servers.ts";
 import { ModelRuntime } from "../../core/model-runtime.ts";
 import { ProjectTrustStore } from "../../core/trust-manager.ts";
@@ -31,7 +31,7 @@ import {
 	signInMcpServer,
 } from "./runtime.ts";
 
-const commandHelp = (commandName: string, globalConfig: string) => `${chalk.bold("Usage:")}
+const commandHelp = (commandName: string, globalConfig: string, projectConfig: string) => `${chalk.bold("Usage:")}
   ${commandName} mcp add <server> [options] -- <command> [args...]
   ${commandName} mcp add <server> [options] --url <url>
   ${commandName} mcp remove <server> [-l]
@@ -40,7 +40,7 @@ const commandHelp = (commandName: string, globalConfig: string) => `${chalk.bold
   ${commandName} mcp logout <server> [-l]
 
 Configure and check MCP servers and sign in to OAuth servers without starting a session.
-Reads ${globalConfig} and, in trusted projects, ${CONFIG_DIR_NAME}/mcp.json.
+Reads ${globalConfig} and, in trusted projects, ${projectConfig}.
 
 Commands:
   add <server>            Add or replace a server in mcp.json
@@ -50,7 +50,7 @@ Commands:
   logout <server>         Delete the stored OAuth credentials
 
 Options for add, remove, login, and logout:
-  -l, --local             Use ${CONFIG_DIR_NAME}/mcp.json in the current project instead of the global file
+  -l, --local             Use ${projectConfig} in the current project instead of the global file
 
 Options for add:
   --url <url>             Streamable HTTP server URL (instead of a command)
@@ -229,17 +229,18 @@ export async function runMcpCommand(args: string[], options: McpCommandOptions):
 	const error = options.error ?? ((line: string) => console.error(line));
 	const [command, ...rest] = args;
 	const commandName = options.commandName ?? APP_NAME;
+	const projectConfig = join(getProjectConfigDir(options.cwd), "mcp.json");
 	if (command === undefined || command === "help" || args.includes("--help") || args.includes("-h")) {
 		log(
 			commandHelp(
 				commandName,
 				options.commandName ? join(options.agentDir, "mcp.json") : `~/${CONFIG_DIR_NAME}/agent/mcp.json`,
+				projectConfig,
 			),
 		);
 		return 0;
 	}
 
-	const projectConfig = join(options.cwd, CONFIG_DIR_NAME, "mcp.json");
 	if (command === "add" || command === "remove") {
 		return command === "add"
 			? add(rest, projectConfig, options, log, error)
@@ -578,7 +579,9 @@ async function list(
 		return failed ? 1 : 0;
 	}
 	if (reports.length === 0 && loaded.errors.length === 0) {
-		log(`No MCP servers configured. Add them to ${join(options.agentDir, "mcp.json")} or .pi/mcp.json.`);
+		log(
+			`No MCP servers configured. Add them to ${join(options.agentDir, "mcp.json")} or ${join(getProjectConfigDir(options.cwd), "mcp.json")}.`,
+		);
 	}
 	for (const report of reports) {
 		const state =
