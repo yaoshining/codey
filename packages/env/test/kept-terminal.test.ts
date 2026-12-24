@@ -242,9 +242,13 @@ describe("kept terminals", () => {
 		const place = newPlace();
 		const first = connectTo(place);
 		const opened = collector();
-		const terminal = await openTerminal(first, keptOptions(place, "s", ["/bin/sh"], opened.onData));
+		const terminal = await openTerminal(first, keptOptions(place, "s", SHELL, opened.onData));
 		terminal.resize(101, 31);
-		terminal.write("printf 'OPEN-%s\\n' \"$(stty size)\"\n");
+		terminal.write(
+			windows
+				? `"${process.execPath}" -e "console.log('OPEN-' + process.stdout.rows + ' ' + process.stdout.columns)"\r`
+				: "printf 'OPEN-%s\\n' \"$(stty size)\"\n",
+		);
 		await opened.waitFor("OPEN-31 101");
 		terminal.detach();
 		await expect(terminal.exited).rejects.toMatchObject({ code: "aborted" });
@@ -253,9 +257,13 @@ describe("kept terminals", () => {
 		const output = collector();
 		const attached = await attachTerminal(second, { scope: "s", id: terminal.kept!, onData: output.onData });
 		attached.resize(102, 32);
-		attached.write("printf 'ATTACH-%s\\n' \"$(stty size)\"\n");
+		attached.write(
+			windows
+				? `"${process.execPath}" -e "console.log('ATTACH-' + process.stdout.rows + ' ' + process.stdout.columns)"\r`
+				: "printf 'ATTACH-%s\\n' \"$(stty size)\"\n",
+		);
 		await output.waitFor("ATTACH-32 102");
-		attached.write("exit 7\n");
+		attached.write(`exit 7${ENTER}`);
 		await expect(attached.exited).resolves.toBe(7);
 	}, 20_000);
 
