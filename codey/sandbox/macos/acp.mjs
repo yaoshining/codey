@@ -1,6 +1,6 @@
 // ACP v1 over stdio. The launcher fixes the workspace and maximum Seatbelt permissions.
-import { realpathSync } from "node:fs";
-import { basename, isAbsolute } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { basename, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { DEFAULT_THINKING_LEVEL } from "../../../packages/coding-agent/src/core/defaults.ts";
@@ -10,7 +10,8 @@ import { taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.mjs";
 import { codeyVersion } from "../../version.mjs";
-import { strictBotCapability } from "../bot-capabilities.mjs";
+import { strictBotCapability, strictWritableCapability } from "../bot-capabilities.mjs";
+import { botApprovalGate } from "./bot-approval.mjs";
 import { discoverSkills, loadSkill, projectSkillsCommand } from "./acp-skills.mjs";
 import { connectBotMcp, validateBotMcp } from "./bot-mcp.mjs";
 import { readFrames } from "./jsonl.mjs";
@@ -190,6 +191,7 @@ function skillSelection(request, parts, isT3) {
 }
 
 export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, planEnabled = false,
+	strictWritable = false, gatewayOrigin,
 	input = process.stdin, stdout = process.stdout }) {
 	const startup = new AbortController();
 	let initialized = false;
@@ -206,9 +208,14 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	let formRequest;
 	let reportedMcp = false;
 	const strictBot = allowedSkills !== undefined;
-	if (strictBot && (permissionCeiling !== "read-only" || planEnabled)) throw new Error("Invalid strict Bot launch.");
+	if ((strictWritable && (!strictBot || gatewayOrigin === undefined)) ||
+		(strictBot && (permissionCeiling !== (strictWritable ? "workspace-write" : "read-only") || planEnabled))) {
+		throw new Error("Invalid strict Bot launch.");
+	}
+	const approvalGate = strictWritable ? botApprovalGate(write,
+		() => closing || !active || !turn || turn.cancelled ? undefined : { sessionId: active.id, workspace, turn }, maxFrame) : undefined;
 	const listSkills = () => strictBot ? [...allowedSkills.values()] : userSkills;
-	const permittedModes = permissionCeiling === "workspace-write" ? [supervised, autoAccept] : [supervised];
+	const permittedModes = permissionCeiling === "workspace-write" && !strictWritable ? [supervised, autoAccept] : [supervised];
 	const permissionState = () => active.permission ? { _meta: { [permissionCapability]: { mode: active.permission.mode } } } : {};
 
 	function disconnect() {
@@ -312,10 +319,13 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		if (typeof cwd !== "string" || !isAbsolute(cwd) || cwd !== workspace) {
 			throw new RequestError("The session cwd must match the sandbox workspace selected at launch.");
 		}
+		if (strictWritable && lstatSync(join(workspace, ".git"), { throwIfNoEntry: false })?.isSymbolicLink()) {
+			throw new RequestError("A symlinked .git directory is unsupported.");
+		}
 		if (!Array.isArray(params.mcpServers)) throw new RequestError("mcpServers must be an array.");
 		let servers;
 		if (strictBot) {
-			try { servers = validateBotMcp(params.mcpServers); }
+			try { servers = validateBotMcp(params.mcpServers, gatewayOrigin); }
 			catch (error) { throw new RequestError(error.message); }
 		} else if (params.mcpServers.length && !reportedMcp) {
 			// T3 v1 fallback may attach its own stdio bridge even without MCP capabilities.
@@ -374,7 +384,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			const plan = file.planCapable ? nativePlanSession(file.manager) : undefined;
 			const { session } = await createSession(file.manager, id === undefined ? model : undefined, permission,
 				formSupported ? presentQuestion : undefined, plan ? () => turn?.planHandoff : undefined,
-				mcp?.tools, strictBot ? () => turn?.skillGuidance : undefined);
+				mcp?.tools, strictBot ? () => turn?.skillGuidance : undefined, approvalGate?.execute);
 			active?.session.dispose();
 			if (!sameSession) active?.release();
 			await active?.mcp?.close();
@@ -613,7 +623,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			} else if (event.type === "tool_execution_start") {
 				update(id, { sessionUpdate: "tool_call", toolCallId: event.toolCallId,
 					title: event.toolName, kind: ({ bash: "execute", edit: "edit", write: "edit", read: "read", ls: "search" })[event.toolName] ?? "other",
-					status: "in_progress" });
+					status: strictWritable && (["edit", "write", "bash"].includes(event.toolName) ||
+						event.toolName.startsWith("mcp__")) ? "pending" : "in_progress" });
 			} else if (event.type === "tool_execution_end") {
 				const gatewayError = strictBot && event.isError && event.toolName.startsWith("mcp__");
 				update(id, { sessionUpdate: "tool_call_update", toolCallId: event.toolCallId,
@@ -698,7 +709,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			catch (error) {
 				if (!strictBot) throw error;
 				console.error("Codey strict Bot ACP:", error.message);
-				throw new RequestError("Could not initialize strict read-only Codey ACP.", -32603);
+				throw new RequestError(strictWritable ? "Could not initialize strict writable Codey ACP." :
+					"Could not initialize strict read-only Codey ACP.", -32603);
 			}
 			startup.signal.throwIfAborted();
 			if (!strictBot) {
@@ -712,17 +724,19 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				discovery = setupDiscovery(catalog, prepared.model);
 			} else {
 				({ workspace, runtime, model, createSession, managedProviders, defaultThinkingLevel, runProjectSkill, sandbox } = prepared);
-				open = strictBot ? strictBotAcpSessions(home, workspace) :
+				open = strictBot ? strictBotAcpSessions(home, workspace, strictWritable ? 2 : 1) :
 					sandboxAcpSessions(home, workspace, permissionCeiling !== undefined, planEnabled);
 			}
 			return {
 				protocolVersion: 1, agentInfo: { name: "codey", title: "Codey", version: codeyVersion },
 				agentCapabilities: metadataOnly ? { loadSession: false, sessionCapabilities: { delete: {} } } : {
 					loadSession: true, promptCapabilities: { image: false, audio: false, embeddedContext: false },
-					...(strictBot ? { mcpCapabilities: { http: true, sse: false } } : {}),
+					...(strictBot ? { mcpCapabilities: { http: gatewayOrigin !== null, sse: false } } : {}),
 					...(permissionCeiling === undefined ? {} : { _meta: {
 						[permissionCapability]: { modes: permittedModes },
-						...(strictBot ? { y3BotStrict: strictBotCapability } : {}),
+						...(strictBot ? { y3BotStrict: strictWritable ? {
+							...strictWritableCapability, workspace, runtimeMode: supervised,
+						} : strictBotCapability } : {}),
 					} }),
 				},
 				authMethods: [],
@@ -786,8 +800,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		const isId = id === null || typeof id === "string" || Number.isSafeInteger(id);
 		if (request?.jsonrpc === "2.0" && method === undefined && isId &&
 			(Object.hasOwn(request, "result") || Object.hasOwn(request, "error"))) {
-			// This connection has at most one outstanding form. Ignore stale and unsolicited replies.
 			if (formRequest?.id === id) formRequest.finish(request);
+			else approvalGate?.receive(request);
 			return;
 		}
 		if (request?.jsonrpc !== "2.0" || typeof method !== "string" || (id !== undefined && !isId)) {

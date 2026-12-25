@@ -114,4 +114,19 @@ Launch `codey acp --sandbox=read-only --strict-bot [--allowed-skills-file=<path>
 
 Both `session/new` and `session/load` take fresh `mcpServers`, using ACP's `{type: "http", name, url, headers: [{name, value}]}` shape or `[]`. Codey uses MCP Streamable HTTP with an `initialize` handshake; it never discovers servers or loads extensions from disk. Transport headers and MCP session IDs stay inside the host adapter. Gateway denials are reported as failed tool calls without reconnecting or retrying the call. Plan and review are not supported in this mode.
 
-Run the real Seatbelt integration with `python3 codey/sandbox/macos/strict-bot.integration.py codey/bin/codey` after `npm ci --ignore-scripts` and `node codey/hydrate-model-data.mjs`. Both the model and the MCP gateway in the test are local mocks.
+## Strict Bot ACP v2 (writable)
+
+The probe adds a `strictWritable` object without changing any v1 fields. Look for `protocolVersion: 2`, `status: "supported"` and `runtimeModes: ["approval-required"]`. The v2 worker must write a workspace canary and be denied external writes, Git writes, and a loopback connection. This check loads no model and does not contact a server.
+
+```sh
+codey acp --strict-bot --strict-bot-protocol=2 --sandbox=workspace-write \
+  --bot-runtime-mode=approval-required --workspace=/absolute/canonical/project
+```
+
+Standard ACP still negotiates protocol version 1. Require `agentCapabilities._meta.y3BotStrict` to attest protocol 2, the canonical workspace, `runtimeMode: "approval-required"`, and `approval: "acp_request_permission_once"`. Codey preflights that workspace again during initialization; it does not fall back. A linked worktree is accepted only with its Git directories outside the workspace. Symlinked Git metadata and hard-linked workspace files are rejected.
+
+Each `edit`, `write`, `bash`, and MCP tool call sends its actual input in ACP `session/request_permission`. Only `allow_once` can execute a call. Rejecting, cancelling, disconnecting, or not answering within two minutes leaves the call unexecuted. `read` and `ls` do not ask. Approvals cannot expand the workspace, enable network access for the worker, or open Git and protected credential paths. No client filesystem or terminal calls are used.
+
+Optionally add `--bot-mcp-gateway=https://gateway.example`. This must be an origin with no credentials, path, query, or fragment. Only HTTP MCP servers on that exact origin at `/mcp` or `/mcp/up/<name>` are accepted; redirects are not followed. Without a gateway, send `mcpServers: []`. Pass `--allowed-skills-file=<path>` to allow explicit Skills. Use a private regular file (mode 0600) outside the workspace. For a Skill inside a writable root, include a trusted `sha256` (64 lowercase hexadecimal characters) alongside `name` and `path`. Codey verifies any supplied digest and refuses to start if the bytes do not match. The selected definitions are frozen at launch; writing a new Skill or extension in the workspace does not load it. Strict writable mode uses the macOS Command Line Tools (or Xcode) to build its process cleanup helper.
+
+After `npm ci --ignore-scripts` and `node codey/hydrate-model-data.mjs`, run the real Seatbelt integration with `python3 codey/sandbox/macos/strict-bot.integration.py codey/bin/codey` for v1 and `python3 codey/sandbox/macos/strict-bot-writable.integration.py codey/bin/codey` for v2. Both the model and the MCP gateway in the tests are local mocks.
