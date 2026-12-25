@@ -1,5 +1,6 @@
 // Runs only after the parent has started /usr/bin/sandbox-exec.
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { closeSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inspectPlanPath, PlanDataLimit } from "../../extensions/plan-read.mjs";
 import { discoverSkills, loadSkill } from "./acp-skills.mjs";
@@ -17,6 +18,20 @@ try {
 	const { name, args } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 	if (name === "ready") {
 		readdirSync(process.cwd());
+		if (args.readProbe !== undefined && readFileSync(args.readProbe, "utf8") !== "sandbox probe") {
+			throw new Error("Seatbelt worker could not read the workspace fixture.");
+		}
+		if (args.writeProbes !== undefined) {
+			const [direct, shell] = args.writeProbes;
+			let denied = false;
+			try { closeSync(openSync(direct, "wx")); }
+			catch (error) { denied = error.code === "EACCES" || error.code === "EPERM"; }
+			const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", 'set -C; : > "$1"', "probe", shell],
+				{ encoding: "utf8", timeout: 5000 });
+			if (!denied || result.error || result.status !== 1 || !/Permission denied|Operation not permitted/.test(result.stderr)) {
+				throw new Error("Seatbelt did not deny both direct and shell workspace writes.");
+			}
+		}
 		writeFileSync(join(process.env.TMPDIR, "worker-probe"), "sandbox probe");
 		let denied = false;
 		try {

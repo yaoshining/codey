@@ -329,8 +329,6 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 					...(statelessRequest ? { ...headers, ...standardRequestHeaders(message.method, message.params) } : {}),
 				},
 				body: JSON.stringify(message),
-				// Closing the connection cancels a stateless request, also before its response arrives.
-				...(statelessRequest && signal ? { signal } : {}),
 			},
 			signal,
 		);
@@ -392,20 +390,17 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 
 	/**
 	 * Fetch with auth headers. A 401 (or a 403 asking for more scope) is handed to the auth provider
-	 * once, and the request is retried with whatever credentials it left behind. `init.signal` aborts
-	 * the fetch itself.
-	 *
-	 * `signal` only stops dispatch: getting a token or the authorization recovery can take a while, and a
-	 * request its sender gave up on in the meantime must not reach the server. It does not abort the shared
-	 * recovery, which other requests may wait for.
+	 * once, and the request is retried with whatever credentials it left behind. `signal` aborts
+	 * the fetch and prevents dispatch after a token lookup or authorization recovery. It does not abort
+	 * the shared recovery, which other requests may wait for.
 	 */
 	private async authorizedFetch(
 		method: "GET" | "POST",
-		init: { headers: Record<string, string>; body?: string; signal?: AbortSignal },
+		init: { headers: Record<string, string>; body?: string },
 		signal?: AbortSignal,
 	): Promise<Response> {
 		const onUnauthorized = this.options.authProvider?.onUnauthorized?.bind(this.options.authProvider);
-		const fetchSignal = init.signal ? AbortSignal.any([this.controller.signal, init.signal]) : this.controller.signal;
+		const fetchSignal = signal ? AbortSignal.any([this.controller.signal, signal]) : this.controller.signal;
 		for (let attempt = 0; ; attempt++) {
 			const { headers, token } = await this.headers(init.headers);
 			if (signal?.aborted) throw new McpAbortError();

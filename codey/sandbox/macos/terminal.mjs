@@ -16,7 +16,7 @@ import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.
 import { askUserTool } from "../../extensions/ask-user.mjs";
 import { taskListLines, taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { runSandboxAcp } from "./acp.mjs";
-import { manageSkillTrust } from "./acp-skills.mjs";
+import { manageSkillTrust, readAllowedSkills } from "./acp-skills.mjs";
 import { hostModel } from "./host-model.mjs";
 import { httpsReadTool } from "./https-read.mjs";
 import { projectDomains } from "./project-domains.mjs";
@@ -97,6 +97,8 @@ async function launch() {
 		options: {
 			sandbox: { type: "string" },
 			"acp-permissions": { type: "boolean" },
+			"strict-bot": { type: "boolean" },
+			"allowed-skills-file": { type: "string" },
 			"acp-plan": { type: "boolean" },
 			"native-auto": { type: "boolean" },
 			"native-auto-plan": { type: "boolean" },
@@ -117,11 +119,17 @@ async function launch() {
 			help: { type: "boolean", short: "h" },
 		},
 	});
+	const strictBot = values["strict-bot"] === true;
+	if (strictBot && (!acp || values.sandbox !== "read-only")) {
+		throw new Error("--strict-bot requires codey acp --sandbox=read-only.");
+	}
+	if (values["allowed-skills-file"] !== undefined && !strictBot) throw new Error("--allowed-skills-file requires --strict-bot.");
+	if (strictBot && values["acp-plan"]) throw new Error("Plan mode is unavailable with --strict-bot.");
 	if (acp) {
-		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp skills --help";
+		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only --strict-bot [--allowed-skills-file=<path>]\n       codey acp --probe-bot-capabilities\n       codey acp skills --help";
 		if (values.help) return console.log(acpHelp);
 		if (!["workspace-write", "read-only"].includes(values.sandbox)) throw new Error(acpHelp);
-		if (Object.keys(values).some((key) => !["sandbox", "acp-permissions", "acp-plan", "workspace", "provider", "model"].includes(key))) {
+		if (Object.keys(values).some((key) => !["sandbox", "acp-permissions", "acp-plan", "workspace", "provider", "model", "strict-bot", "allowed-skills-file"].includes(key))) {
 			throw new Error("Unsupported option for Codey ACP.");
 		}
 	} else if (values["acp-permissions"] || values["acp-plan"] || values.sandbox !== "workspace-write") {
@@ -189,6 +197,7 @@ async function launch() {
 	if (Boolean(values.provider) !== Boolean(values.model)) throw new Error("Specify --provider and --model together.");
 
 	const home = realpathSync(homedir());
+	const allowedSkills = strictBot ? readAllowedSkills(values["allowed-skills-file"]) : undefined;
 	let hostDir;
 	let runtime;
 	let input;
@@ -206,7 +215,7 @@ async function launch() {
 			workspace = nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
 			if (!lstatSync(workspace).isDirectory()) throw new Error("The workspace must be a directory.");
 			initial = await openSeatbelt(workspace, home, signal, {
-				permissionCeiling, planInspection: (!rpc && !acp) || (acp && values["acp-plan"]) || (nativeAutoPlan && !values["no-tools"]),
+				permissionCeiling, strictReadOnly: strictBot, planInspection: (!rpc && !acp) || (acp && values["acp-plan"]) || (nativeAutoPlan && !values["no-tools"]),
 			});
 		}
 		hostDir = mkdtempSync("/private/tmp/codey-sandbox-model-");
@@ -233,7 +242,7 @@ async function launch() {
 		}
 		const { managedProviders } = host;
 		if (metadataOnly) return { runtime, model, defaultThinkingLevel, managedProviders };
-		const newSession = async (cwd, sandbox, sessionManager, currentModel, extras = [], presentQuestion, codexSpeed, canPresentQuestion = () => Boolean(presentQuestion), planHandoff) => {
+		const newSession = async (cwd, sandbox, sessionManager, currentModel, extras = [], presentQuestion, codexSpeed, canPresentQuestion = () => Boolean(presentQuestion), planHandoff, skillGuidance) => {
 			const settingsManager = SettingsManager.inMemory({
 				defaultProvider, defaultModel, defaultThinkingLevel, blockImages: true,
 				...((rpc || acp) ? { compaction: { enabled: false }, retry: { enabled: false } } : {}),
@@ -249,7 +258,7 @@ async function launch() {
 			if ((nativeAuto || acp) && !values["no-tools"]) customTools.push(taskListTool);
 			const tools = customTools.map(({ name }) => name);
 			if (!values["no-tools"]) tools.push(askUserTool.name);
-			const extensions = await sandboxQuestionExtensions(cwd, !values["no-tools"], presentQuestion, canPresentQuestion, codexSpeed, planHandoff);
+			const extensions = await sandboxQuestionExtensions(cwd, !values["no-tools"], presentQuestion, canPresentQuestion, codexSpeed, planHandoff, skillGuidance);
 			return createAgentSession({
 				cwd, agentDir: host.agentDir, modelRuntime: runtime, model: currentModel || undefined,
 				settingsManager, resourceLoader: sandboxResources(extensions), sessionManager,
@@ -258,17 +267,17 @@ async function launch() {
 		};
 		return { workspace, runtime, model, newSession, defaultThinkingLevel, managedProviders,
 			...(acp ? { runProjectSkill: initial.executeReadOnly ?? initial.execute, sandbox: initial } : {}),
-			createSession: (manager, currentModel, permission, presentQuestion, planHandoff) => newSession(workspace, permission ? {
+			createSession: (manager, currentModel, permission, presentQuestion, planHandoff, extras, skillGuidance) => newSession(workspace, !strictBot && permission ? {
 				execute: (name, args, signal) => {
 					// Bash stays read-only in both modes, including any surviving child process.
 					const execute = permission.mode === "auto-accept-edits" && (name === "edit" || name === "write")
 						? initial.execute : initial.executeReadOnly;
 					return execute(name, args, signal);
 				},
-			} : initial, manager, currentModel, [], presentQuestion, undefined, undefined, planHandoff) };
+			} : initial, manager, currentModel, extras, presentQuestion, undefined, undefined, planHandoff, skillGuidance) };
 	}
 	try {
-		if (acp) return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, planEnabled: values["acp-plan"] === true });
+		if (acp) return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, planEnabled: values["acp-plan"] === true });
 		let prepared;
 		try {
 			prepared = await prepare(false, startup.signal);

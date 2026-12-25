@@ -8,7 +8,7 @@ import { registerNativePlanHandoff } from "./plan.mjs";
 
 const finalizedText = new WeakMap();
 
-export async function sandboxQuestionExtensions(cwd, enabled, present, canPresent, codexSpeed, planHandoff) {
+export async function sandboxQuestionExtensions(cwd, enabled, present, canPresent, codexSpeed, planHandoff, skillGuidance) {
 	const runtime = createExtensionRuntime();
 	const extensions = enabled ? [await loadExtensionFromFactory((pi) => registerAskUser(pi, {
 		present,
@@ -21,6 +21,18 @@ export async function sandboxQuestionExtensions(cwd, enabled, present, canPresen
 	if (planHandoff) extensions.push(await loadExtensionFromFactory(
 		(pi) => registerNativePlanHandoff(pi, planHandoff), cwd, createEventBus(), runtime, "<codey:native-plan-handoff>",
 	));
+	if (skillGuidance) extensions.push(await loadExtensionFromFactory((pi) => {
+		// Project selected guidance onto this turn only; saved turns must not revive a removed skill.
+		pi.on("context", ({ messages }) => {
+			const guidance = skillGuidance();
+			if (!guidance) return;
+			const index = messages.findLastIndex(({ role }) => role === "user");
+			if (index < 0) return;
+			const user = messages[index];
+			const content = typeof user.content === "string" ? [{ type: "text", text: user.content }] : user.content;
+			return { messages: messages.with(index, { ...user, content: [...content, { type: "text", text: guidance }] }) };
+		});
+	}, cwd, createEventBus(), runtime, "<codey:strict-bot-skills>"));
 	return { extensions, errors: [], runtime };
 }
 

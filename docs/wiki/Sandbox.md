@@ -79,7 +79,7 @@ Y3 原生 Codey Auto 的 `/review` 使用同一个只读 worker，也可审查�
 
 ### macOS 沙箱 ACP
 
-运行 `codey acp --sandbox=workspace-write` 可由 ACP 客户端通过 stdio 启动 Codey。该入口只支持 macOS Seatbelt。工具在启动时确定的单个工作目录内运行，工具网络始终关闭。ACP 不接入 T3 的逐次审批、MCP、文件系统或终端回调。附件、嵌入资源、额外工作目录和项目扩展不受支持。登录需在普通终端启动 `codey` 后输入 `/login`。T3 配置见 [ACP Local command](Workflow.md#t3-的-acp-local-command)。
+运行 `codey acp --sandbox=workspace-write` 可由 ACP 客户端通过 stdio 启动 Codey。该入口只支持 macOS Seatbelt。工具在启动时确定的单个工作目录内运行，工具网络始终关闭。普通 ACP 不接入 T3 的逐次审批、MCP、文件系统或终端回调。附件、嵌入资源、额外工作目录和项目扩展不受支持。登录需在普通终端启动 `codey` 后输入 `/login`。T3 配置见 [ACP Local command](Workflow.md#t3-的-acp-local-command)。
 
 Local ACP 项目聊天也支持 `/review`、`/review <本地分支>` 和 `/review --commit <完整 SHA>`。这些命令经 ACP 发送，设置页只探测命令信息。
 
@@ -94,3 +94,18 @@ Local ACP 项目聊天也支持 `/review`、`/review <本地分支>` 和 `/revie
 后两种启动方式下，Bash 始终无法写入工作区，工具可使用自身的私有临时目录。Supervised 没有单次写入或联网审批，Auto 和 Full access 均不可用。两种方式共用单独的 ACP 会话存储，恢复时回到 Supervised。原有工作区写入 ACP 聊天应继续用原启动参数恢复。
 
 供客户端验证的实验接口在 `initialize` 的 `agentCapabilities._meta["com.github.yaoshining.codey/sessionPermissions"].modes` 提供可选档位。客户端可在空闲时发送 `_com.github.yaoshining.codey/sessionPermissions/setMode`，参数为 `{ "sessionId": "…", "mode": "auto-accept-edits" }`，成功时返回实际 `mode`。`session/new` 和 `session/load` 的同名 `_meta` 返回当前 `mode`。该接口不在模型选项中公布，当前 T3 Permissions 菜单尚未连接。
+
+#### Strict Bot ACP
+
+Y3 Code 的 Bot 客户端可先运行 `codey acp --probe-bot-capabilities`。探测不需要模型账号或网络，不创建持久会话，只在标准输出返回一行 JSON。兼容客户端应仅在 `protocolVersion: 1` 且 `readOnlySandbox: "supported"` 时启动：
+
+```bash
+codey acp --sandbox=read-only --strict-bot
+codey acp --sandbox=read-only --strict-bot --allowed-skills-file=/path/to/skills.json
+```
+
+Strict Bot 只在通过 Seatbelt 启动检查的 macOS 上运行。它固定为 Supervised，不允许切换权限，也不支持 Plan 或审查命令。它使用独立会话存储，不能打开普通 ACP 会话。只有通过 `initialize` 确认 `agentCapabilities._meta.y3BotStrict` 后，客户端才能建立 Bot 会话。
+
+新建和恢复时，客户端必须在 `mcpServers` 中明确传入 `type: "http"` 的 MCP 网关；传入空数组则不连接任何 MCP。不读取用户或项目的 MCP 配置和扩展。网关请求由宿主进程发起，不跟随重定向，凭据不传入 Seatbelt。网关撤销权限后，后续调用会失败。
+
+默认不加载任何技能。技能清单是 JSON 数组，例如 `[{"name":"draft-notes","path":"approved/draft-notes/SKILL.md"}]`，相对路径以清单所在目录为准。Codey 只加载清单指定的文件；`$project-skills` 也只显示这份清单。修改清单后重启 ACP 连接，已保存的会话不会重新展开已移除的技能。
