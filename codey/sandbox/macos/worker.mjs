@@ -1,11 +1,26 @@
 // Runs only after the parent has started /usr/bin/sandbox-exec.
 import { spawnSync } from "node:child_process";
 import { closeSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { inspectPlanPath, PlanDataLimit } from "../../extensions/plan-read.mjs";
 import { discoverSkills, loadSkill } from "./acp-skills.mjs";
 import { collectSandboxReview } from "./review-git.mjs";
 import { toolDefinitions } from "./tools.mjs";
+
+function deniedWrite(path, flags) {
+	try { closeSync(openSync(path, flags)); }
+	catch (error) { return error.code === "EACCES" || error.code === "EPERM"; }
+	return false;
+}
+
+function deniesNetwork() {
+	return new Promise((resolve) => {
+		const socket = connect({ host: "127.0.0.1", port: 0 });
+		socket.once("connect", () => { socket.destroy(); resolve(false); });
+		socket.once("error", (error) => resolve(error.code === "EACCES" || error.code === "EPERM"));
+	});
+}
 
 try {
 	const chunks = [];
@@ -30,6 +45,13 @@ try {
 				{ encoding: "utf8", timeout: 5000 });
 			if (!denied || result.error || result.status !== 1 || !/Permission denied|Operation not permitted/.test(result.stderr)) {
 				throw new Error("Seatbelt did not deny both direct and shell workspace writes.");
+			}
+		}
+		if (args.writable) {
+			const { inside, gitProbe, gitExists } = args.writable;
+			writeFileSync(inside, "sandbox probe", { flag: "wx" });
+			if (!deniedWrite(args.hostProbe, "r+") || !deniedWrite(gitProbe, gitExists ? "r+" : "wx") || !await deniesNetwork()) {
+				throw new Error("Seatbelt did not deny external writes, Git writes and worker network.");
 			}
 		}
 		writeFileSync(join(process.env.TMPDIR, "worker-probe"), "sandbox probe");

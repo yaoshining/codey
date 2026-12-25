@@ -108,15 +108,16 @@ function readSkill(path, uid, name, full, external = false, expectedHash) {
 	} catch { /* Invalid or concurrently changed skills are unavailable. */ }
 }
 
-export function readAllowedSkills(path) {
+export function readAllowedSkills(path, privateManifest = false) {
 	const skills = new Map();
 	if (path === undefined) return skills;
 	const fail = () => new Error("Invalid --allowed-skills-file: expected a bounded JSON array of unique {name, path} entries pointing to valid skills.");
-	const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (privateManifest ? constants.O_NOFOLLOW : 0));
 	let entries;
 	try {
 		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > 64 * 1024) throw fail();
+		if (!stat.isFile() || stat.size > 64 * 1024 ||
+			(privateManifest && (stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o077)))) throw fail();
 		const buffer = Buffer.alloc(stat.size + 1);
 		if (readSync(fd, buffer) !== stat.size) throw fail();
 		try { entries = JSON.parse(decoder.decode(buffer.subarray(0, stat.size))); }
@@ -129,7 +130,7 @@ export function readAllowedSkills(path) {
 		const selectedPath = realpathSync(resolve(dirname(resolve(path)), entry.path));
 		const skill = readSkill(selectedPath, process.getuid(), entry.name, true);
 		if (!skill) throw fail();
-		skills.set(entry.name, skill);
+		skills.set(entry.name, privateManifest ? Object.freeze(skill) : skill);
 	}
 	return skills;
 }

@@ -6,6 +6,39 @@ import { openSeatbelt } from "./macos/seatbelt.mjs";
 const isolation = { protocolVersion: 1, mcpIsolation: "gateway_only", skillsIsolation: "allowlist_only" };
 export const strictBotCapability = { ...isolation, sandbox: "read-only", mode: "supervised" };
 
+export const strictWritableCapability = {
+	...isolation, protocolVersion: 2, sandbox: "workspace-write", backend: "darwin-seatbelt",
+	approval: "acp_request_permission_once", approvalTools: ["edit", "write", "bash", "mcp"], workerNetwork: "deny",
+};
+
+async function probeWritable(platform) {
+	let reasons = ["sandbox_unsupported_platform"];
+	if (platform === "darwin") {
+		let root;
+		try {
+			root = mkdtempSync("/private/tmp/codey-bot-write-probe-");
+			const workspace = join(root, "workspace");
+			mkdirSync(workspace);
+			const sandbox = await openSeatbelt(workspace, root, undefined, {
+				permissionCeiling: "workspace-write", strictWritable: true,
+			});
+			sandbox.close();
+			reasons = [];
+		} catch {
+			reasons = ["writable_sandbox_preflight_failed"];
+		} finally {
+			if (root) {
+				try { rmSync(root, { recursive: true, force: true }); }
+				catch { reasons = ["writable_sandbox_preflight_failed"]; }
+			}
+		}
+	}
+	return {
+		...strictWritableCapability, status: reasons.length ? "unavailable" : "supported",
+		runtimeModes: reasons.length ? [] : ["approval-required"], reasons,
+	};
+}
+
 export async function probeBotCapabilities() {
 	const platform = process.platform;
 	let reasons = ["sandbox_unsupported_platform"];
@@ -31,5 +64,6 @@ export async function probeBotCapabilities() {
 			}
 		}
 	}
-	return { ...isolation, platform, readOnlySandbox: reasons.length ? "unavailable" : "supported", reasons };
+	return { ...isolation, platform, readOnlySandbox: reasons.length ? "unavailable" : "supported", reasons,
+		strictWritable: await probeWritable(platform) };
 }

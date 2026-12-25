@@ -16,6 +16,7 @@ import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.
 import { askUserTool } from "../../extensions/ask-user.mjs";
 import { taskListLines, taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { runSandboxAcp } from "./acp.mjs";
+import { parseBotGateway } from "./bot-mcp.mjs";
 import { manageSkillTrust, readAllowedSkills } from "./acp-skills.mjs";
 import { hostModel } from "./host-model.mjs";
 import { httpsReadTool } from "./https-read.mjs";
@@ -23,7 +24,7 @@ import { projectDomains } from "./project-domains.mjs";
 import { nativePlanSession, parseNativePlan } from "./plan.mjs";
 import { runTerminalPlan } from "./terminal-plan.mjs";
 import { finalizedQuestionText, sandboxQuestionExtensions, terminalQuestion } from "./questions.mjs";
-import { openSeatbelt, SeatbeltUnavailableError, validateWorkspaceRoots } from "./seatbelt.mjs";
+import { contains, openSeatbelt, SeatbeltUnavailableError, validateWorkspaceRoots } from "./seatbelt.mjs";
 import { nativeAutoVersion, runSandboxRpc } from "./rpc.mjs";
 import { parseSandboxReview, reviewScope, streamReview } from "./review.mjs";
 import { toolDefinitions } from "./tools.mjs";
@@ -98,6 +99,9 @@ async function launch() {
 			sandbox: { type: "string" },
 			"acp-permissions": { type: "boolean" },
 			"strict-bot": { type: "boolean" },
+			"strict-bot-protocol": { type: "string" },
+			"bot-runtime-mode": { type: "string" },
+			"bot-mcp-gateway": { type: "string" },
 			"allowed-skills-file": { type: "string" },
 			"acp-plan": { type: "boolean" },
 			"native-auto": { type: "boolean" },
@@ -120,22 +124,35 @@ async function launch() {
 		},
 	});
 	const strictBot = values["strict-bot"] === true;
-	if (strictBot && (!acp || values.sandbox !== "read-only")) {
-		throw new Error("--strict-bot requires codey acp --sandbox=read-only.");
+	const strictWritable = values["strict-bot-protocol"] === "2";
+	if (strictWritable) {
+		if (!acp || !strictBot || values.sandbox !== "workspace-write" || values["bot-runtime-mode"] !== "approval-required" ||
+			!values.workspace || values["acp-permissions"]) {
+			throw new Error("Strict Bot protocol 2 requires codey acp --strict-bot --sandbox=workspace-write --bot-runtime-mode=approval-required --workspace=<directory>.");
+		}
+	} else {
+		if (["strict-bot-protocol", "bot-runtime-mode", "bot-mcp-gateway"].some((key) => values[key] !== undefined)) {
+			throw new Error("Unsupported strict Bot protocol or option.");
+		}
+		if (strictBot && (!acp || values.sandbox !== "read-only")) {
+			throw new Error("--strict-bot requires codey acp --sandbox=read-only.");
+		}
 	}
 	if (values["allowed-skills-file"] !== undefined && !strictBot) throw new Error("--allowed-skills-file requires --strict-bot.");
 	if (strictBot && values["acp-plan"]) throw new Error("Plan mode is unavailable with --strict-bot.");
+	const gatewayOrigin = strictWritable ? (values["bot-mcp-gateway"] === undefined ? null :
+		parseBotGateway(values["bot-mcp-gateway"])) : undefined;
 	if (acp) {
-		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only --strict-bot [--allowed-skills-file=<path>]\n       codey acp --probe-bot-capabilities\n       codey acp skills --help";
+		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only --strict-bot [--allowed-skills-file=<path>]\n       codey acp --strict-bot --strict-bot-protocol=2 --sandbox=workspace-write --bot-runtime-mode=approval-required --workspace=<directory> [--allowed-skills-file=<path>] [--bot-mcp-gateway=<origin>]\n       codey acp --probe-bot-capabilities\n       codey acp skills --help";
 		if (values.help) return console.log(acpHelp);
 		if (!["workspace-write", "read-only"].includes(values.sandbox)) throw new Error(acpHelp);
-		if (Object.keys(values).some((key) => !["sandbox", "acp-permissions", "acp-plan", "workspace", "provider", "model", "strict-bot", "allowed-skills-file"].includes(key))) {
+		if (Object.keys(values).some((key) => !["sandbox", "acp-permissions", "acp-plan", "workspace", "provider", "model", "strict-bot", "allowed-skills-file", "strict-bot-protocol", "bot-runtime-mode", "bot-mcp-gateway"].includes(key))) {
 			throw new Error("Unsupported option for Codey ACP.");
 		}
 	} else if (values["acp-permissions"] || values["acp-plan"] || values.sandbox !== "workspace-write") {
 		throw new Error(help);
 	}
-	const permissionCeiling = acp && (values.sandbox === "read-only" || values["acp-permissions"]) ? values.sandbox : undefined;
+	const permissionCeiling = acp && (values.sandbox === "read-only" || values["acp-permissions"] || strictWritable) ? values.sandbox : undefined;
 	if (values.help) return console.log(help);
 	const rpc = values.mode === "rpc";
 	const nativeAuto = values["native-auto"];
@@ -197,7 +214,12 @@ async function launch() {
 	if (Boolean(values.provider) !== Boolean(values.model)) throw new Error("Specify --provider and --model together.");
 
 	const home = realpathSync(homedir());
-	const allowedSkills = strictBot ? readAllowedSkills(values["allowed-skills-file"]) : undefined;
+	const boundWorkspace = strictWritable ? realpathSync(values.workspace) : undefined;
+	if (boundWorkspace && !lstatSync(boundWorkspace).isDirectory()) throw new Error("The workspace must be a directory.");
+	const skillsPath = values["allowed-skills-file"];
+	const skillsManifest = strictWritable && skillsPath !== undefined ? realpathSync(skillsPath) : undefined;
+	if (skillsManifest && contains(boundWorkspace, skillsManifest)) throw new Error("The private allowed-skills file must be outside the workspace.");
+	const allowedSkills = strictBot ? readAllowedSkills(skillsPath, strictWritable) : undefined;
 	let hostDir;
 	let runtime;
 	let input;
@@ -212,10 +234,11 @@ async function launch() {
 	async function prepare(metadataOnly, signal) {
 		let workspace;
 		if (!metadataOnly) {
-			workspace = nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
+			workspace = boundWorkspace ?? nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
 			if (!lstatSync(workspace).isDirectory()) throw new Error("The workspace must be a directory.");
 			initial = await openSeatbelt(workspace, home, signal, {
-				permissionCeiling, strictReadOnly: strictBot, planInspection: (!rpc && !acp) || (acp && values["acp-plan"]) || (nativeAutoPlan && !values["no-tools"]),
+				permissionCeiling, strictReadOnly: strictBot && !strictWritable, strictWritable, skillsManifest,
+				planInspection: (!rpc && !acp) || (acp && values["acp-plan"]) || (nativeAutoPlan && !values["no-tools"]),
 			});
 		}
 		hostDir = mkdtempSync("/private/tmp/codey-sandbox-model-");
@@ -242,7 +265,7 @@ async function launch() {
 		}
 		const { managedProviders } = host;
 		if (metadataOnly) return { runtime, model, defaultThinkingLevel, managedProviders };
-		const newSession = async (cwd, sandbox, sessionManager, currentModel, extras = [], presentQuestion, codexSpeed, canPresentQuestion = () => Boolean(presentQuestion), planHandoff, skillGuidance) => {
+		const newSession = async (cwd, sandbox, sessionManager, currentModel, extras = [], presentQuestion, codexSpeed, canPresentQuestion = () => Boolean(presentQuestion), planHandoff, skillGuidance, approveTool) => {
 			const settingsManager = SettingsManager.inMemory({
 				defaultProvider, defaultModel, defaultThinkingLevel, blockImages: true,
 				...((rpc || acp) ? { compaction: { enabled: false }, retry: { enabled: false } } : {}),
@@ -250,11 +273,20 @@ async function launch() {
 			const customTools = values["no-tools"] ? [] : toolDefinitions(cwd).map((definition) => ({
 				...definition,
 				execute: async (_id, args, signal) => {
-					const { content, isError } = await sandbox.execute(definition.name, args, signal);
+					const execute = strictWritable && (definition.name === "read" || definition.name === "ls")
+						? sandbox.executeReadOnly : sandbox.execute;
+					const { content, isError } = await execute(definition.name, args, signal);
 					return { content, details: undefined, isError };
 				},
 			}));
 			customTools.push(...extras);
+			if (approveTool) {
+				for (const [index, tool] of customTools.entries()) {
+					if (tool.name === "read" || tool.name === "ls") continue;
+					customTools[index] = { ...tool, executionMode: "sequential",
+						execute: (id, args, signal, update) => approveTool(tool, id, args, signal, update) };
+				}
+			}
 			if ((nativeAuto || acp) && !values["no-tools"]) customTools.push(taskListTool);
 			const tools = customTools.map(({ name }) => name);
 			if (!values["no-tools"]) tools.push(askUserTool.name);
@@ -267,17 +299,18 @@ async function launch() {
 		};
 		return { workspace, runtime, model, newSession, defaultThinkingLevel, managedProviders,
 			...(acp ? { runProjectSkill: initial.executeReadOnly ?? initial.execute, sandbox: initial } : {}),
-			createSession: (manager, currentModel, permission, presentQuestion, planHandoff, extras, skillGuidance) => newSession(workspace, !strictBot && permission ? {
+			createSession: (manager, currentModel, permission, presentQuestion, planHandoff, extras, skillGuidance, approveTool) => newSession(workspace, !strictBot && permission ? {
 				execute: (name, args, signal) => {
 					// Bash stays read-only in both modes, including any surviving child process.
 					const execute = permission.mode === "auto-accept-edits" && (name === "edit" || name === "write")
 						? initial.execute : initial.executeReadOnly;
 					return execute(name, args, signal);
 				},
-			} : initial, manager, currentModel, extras, presentQuestion, undefined, undefined, planHandoff, skillGuidance) };
+			} : initial, manager, currentModel, extras, presentQuestion, undefined, undefined, planHandoff, skillGuidance, approveTool) };
 	}
 	try {
-		if (acp) return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, planEnabled: values["acp-plan"] === true });
+		if (acp) return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, strictWritable, gatewayOrigin,
+			planEnabled: values["acp-plan"] === true });
 		let prepared;
 		try {
 			prepared = await prepare(false, startup.signal);

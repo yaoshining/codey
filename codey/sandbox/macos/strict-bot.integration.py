@@ -24,6 +24,8 @@ class GatewayAndModel(PermissionsModel):
     rejection = None
     reject_initialize = False
     oversized_list = False
+    allowed_paths = {"/gateway"}
+    redirect_path = "/redirect"
 
     def do_POST(self):
         if self.path == "/v1/chat/completions":
@@ -35,12 +37,12 @@ class GatewayAndModel(PermissionsModel):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         method = request["method"]
         self.gateway_requests.append((self.path, method, request.get("params"), self.headers.get("Authorization")))
-        if self.path == "/redirect":
+        if self.path == self.redirect_path:
             self.send_response(307)
             self.send_header("Location", "/redirect-target")
             self.end_headers()
             return
-        if self.path != "/gateway" or self.headers.get("Authorization") != auth:
+        if self.path not in self.allowed_paths or self.headers.get("Authorization") != auth:
             self.send_error(403)
             return
         if method == "notifications/initialized":
@@ -129,7 +131,9 @@ def run(binary):
         probe = subprocess.run([binary, "acp", "--probe-bot-capabilities"], env=env, cwd=workspace,
                                text=True, capture_output=True, check=True, timeout=20)
         supported = sys.platform == "darwin"
-        assert json.loads(probe.stdout) == {
+        v1 = json.loads(probe.stdout)
+        v1.pop("strictWritable", None)
+        assert v1 == {
             "protocolVersion": 1, "platform": sys.platform, "mcpIsolation": "gateway_only",
             "skillsIsolation": "allowlist_only", "readOnlySandbox": "supported" if supported else "unavailable",
             "reasons": [] if supported else ["sandbox_unsupported_platform"],

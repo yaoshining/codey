@@ -13,7 +13,18 @@ const maxTools = 256;
 const timeoutMs = 10_000;
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-export function validateBotMcp(entries) {
+// Check the raw path as well as the parsed origin. URL parsing alone normalizes dot segments and backslashes.
+const authority = String.raw`https?://[^/?#\\@\s\p{Cc}]+`;
+const gatewayBase = new RegExp(`^${authority}/?$`, "u");
+const gatewayRoute = new RegExp(`^${authority}/mcp(?:/up/[a-zA-Z0-9_-]{1,64})?$`, "u");
+
+export function parseBotGateway(value) {
+	const url = gatewayBase.test(value) ? URL.parse(value) : null;
+	if (!url || value.trim() !== value) throw new Error("--bot-mcp-gateway must be an HTTP(S) origin without credentials or a path.");
+	return url.origin;
+}
+
+export function validateBotMcp(entries, gatewayOrigin) {
 	if (entries.length > 16) throw new Error("Strict Bot accepts at most 16 explicit MCP servers.");
 	const names = new Set();
 	return entries.map((entry) => {
@@ -26,6 +37,11 @@ export function validateBotMcp(entries) {
 		const endpoint = typeof url === "string" ? URL.parse(url) : null;
 		if (!endpoint || !["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.hash) {
 			throw new Error("Strict Bot MCP requires an absolute HTTP(S) URL without embedded credentials or a fragment.");
+		}
+		// undefined is the v1 lane; null means v2 with no bound gateway.
+		if (gatewayOrigin !== undefined &&
+			(endpoint.origin !== gatewayOrigin || !gatewayRoute.test(url) || url.trim() !== url)) {
+			throw new Error("Strict Bot MCP servers must use an allowed route on the bound gateway.");
 		}
 		if (!Array.isArray(headers)) throw new Error("MCP headers must be an array of name/value pairs.");
 		const checked = new Headers();

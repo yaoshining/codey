@@ -97,7 +97,7 @@ Local ACP 项目聊天也支持 `/review`、`/review <本地分支>` 和 `/revie
 
 #### Strict Bot ACP
 
-Y3 Code 的 Bot 客户端可先运行 `codey acp --probe-bot-capabilities`。探测不需要模型账号或网络，不创建持久会话，只在标准输出返回一行 JSON。兼容客户端应仅在 `protocolVersion: 1` 且 `readOnlySandbox: "supported"` 时启动：
+Y3 Code 的 Bot 客户端可先运行 `codey acp --probe-bot-capabilities`。探测不需要模型账号或网络，不创建持久会话，只在标准输出返回一行 JSON。只读（v1）客户端应仅在 `protocolVersion: 1` 且 `readOnlySandbox: "supported"` 时启动：
 
 ```bash
 codey acp --sandbox=read-only --strict-bot
@@ -109,3 +109,14 @@ Strict Bot 只在通过 Seatbelt 启动检查的 macOS 上运行。它固定为 
 新建和恢复时，客户端必须在 `mcpServers` 中明确传入 `type: "http"` 的 MCP 网关；传入空数组则不连接任何 MCP。不读取用户或项目的 MCP 配置和扩展。网关请求由宿主进程发起，不跟随重定向，凭据不传入 Seatbelt。网关撤销权限后，后续调用会失败。
 
 默认不加载任何技能。技能清单是 JSON 数组，例如 `[{"name":"draft-notes","path":"approved/draft-notes/SKILL.md"}]`，相对路径以清单所在目录为准。Codey 只加载清单指定的文件；`$project-skills` 也只显示这份清单。修改清单后重启 ACP 连接，已保存的会话不会重新展开已移除的技能。
+
+需要写入时，只有探测的 `strictWritable` 报告 `protocolVersion: 2`、`status: "supported"` 和 `runtimeModes: ["approval-required"]` 才能启用 v2：
+
+```bash
+codey acp --strict-bot --strict-bot-protocol=2 --sandbox=workspace-write \
+  --bot-runtime-mode=approval-required --workspace=/absolute/project
+```
+
+确认 `initialize` 的 `agentCapabilities._meta.y3BotStrict` 声明 v2 和选定的规范工作区路径。`write`、`edit`、`bash` 和每次 MCP 工具调用都需单次授权；拒绝、取消、断线或超时均不会执行待授权调用。授权不扩大 Seatbelt 权限：worker 无法联网，仍不得写入工作区外部或修改 Git 元数据及受保护的凭据文件。v1 与 v2 的会话不能混用。
+
+如需 MCP，添加 `--bot-mcp-gateway=https://gateway.example`，仅传网关源地址；`mcpServers` 只接受同源的 `/mcp` 或 `/mcp/up/<name>`。v2 的 `--allowed-skills-file` 必须为工作区外的私有文件（权限 0600）；启动后不会重新读取。

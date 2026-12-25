@@ -1,7 +1,7 @@
 // Run bounded tools under the fixed macOS backend, using pipes and an allowlisted environment.
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, opendirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { reviewGitDirectories } from "./review-git.mjs";
@@ -66,17 +66,42 @@ export function validateWorkspaceRoots(workspace, hostHome, node = realpathSync(
 	}
 }
 
+function validateWritableTree(workspace) {
+	// Seatbelt checks paths, not all names for an inode. Refuse existing aliases
+	// to writable files; the profile prevents the worker from creating new hard links.
+	const pending = [workspace];
+	while (pending.length) {
+		const dir = opendirSync(pending.pop());
+		try {
+			for (let entry; (entry = dir.readSync());) {
+				const path = join(dir.path, entry.name);
+				const stat = lstatSync(path);
+				if (entry.name.toLowerCase() === ".git") {
+					if (stat.isSymbolicLink()) throw new Error("A symlinked .git directory is unsupported.");
+					continue;
+				}
+				if (stat.isDirectory()) pending.push(path);
+				else if (stat.nlink > 1) throw new Error("Strict writable Seatbelt does not allow hard-linked workspace files.");
+			}
+		} finally { dir.closeSync(); }
+	}
+}
+
 export async function openSeatbelt(workspace, hostHome, signal, {
-	permissionCeiling, planInspection = false, strictReadOnly = false, readProbe,
+	permissionCeiling, planInspection = false, strictReadOnly = false, readProbe, strictWritable = false, skillsManifest,
 } = {}) {
 	if (strictReadOnly && (permissionCeiling !== "read-only" || planInspection)) {
 		throw new Error("Strict Seatbelt requires an exclusively read-only worker.");
+	}
+	if (strictWritable && (permissionCeiling !== "workspace-write" || strictReadOnly || planInspection)) {
+		throw new Error("Invalid strict writable Seatbelt configuration.");
 	}
 	const node = realpathSync(process.execPath);
 	validateWorkspaceRoots(workspace, hostHome, node);
 	const brew = ["/opt/homebrew", "/usr/local"].find((path) => node.startsWith(`${path}/Cellar/node`));
 	const gitFile = join(workspace, ".git");
 	const gitStat = lstatSync(gitFile, { throwIfNoEntry: false });
+	let privateGitDir, commonGitDir;
 	if (gitStat?.isSymbolicLink()) throw new Error("A symlinked .git directory is unsupported.");
 	if (gitStat?.isFile()) {
 		if (gitStat.size > 4096) throw new Error("The linked worktree's .git pointer is too large.");
@@ -85,12 +110,14 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		if (!privateDir || contains(workspace, privateDir)) {
 			throw new Error("The linked worktree must keep its Git metadata outside the writable workspace.");
 		}
+		privateGitDir = privateDir;
 		const commonFile = join(privateDir, "commondir");
 		const commonStat = lstatSync(commonFile, { throwIfNoEntry: false });
 		if (commonStat) {
 			if (!commonStat.isFile() || commonStat.size > 4096) throw new Error("Unsupported Git common directory pointer.");
 			const common = readFileSync(commonFile, "utf8").replace(/\r?\n$/, "");
-			if (!common || /[\r\n]/.test(common) || contains(workspace, realpathSync(resolve(privateDir, common)))) {
+			commonGitDir = common && !/[\r\n]/.test(common) && realpathSync(resolve(privateDir, common));
+			if (!commonGitDir || contains(workspace, commonGitDir)) {
 				throw new Error("The linked worktree's common Git directory must be outside the writable workspace.");
 			}
 		}
@@ -99,6 +126,10 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		throw new SeatbeltUnavailableError("The macOS Seatbelt launcher /usr/bin/sandbox-exec is unavailable.");
 	}
 
+	if (strictWritable) {
+		if (gitStat && !gitStat.isDirectory() && !gitStat.isFile()) throw new Error("The .git entry must be a directory or a regular file.");
+		validateWritableTree(workspace);
+	}
 	const dyldCache = systemDyldCache();
 	const hostDir = mkdtempSync("/private/tmp/codey-sandbox-host-");
 	const scratch = mkdtempSync("/private/tmp/codey-sandbox-worker-");
@@ -112,6 +143,10 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		TOOLCHAIN: brew ? `${brew}/Cellar` : "/dev/null",
 		TOOLCHAIN_LINKS: brew ? `${brew}/opt` : "/dev/null",
 		DYLD_CACHE: dyldCache,
+		...(strictWritable ? {
+			GIT_PRIVATE: privateGitDir ?? gitFile, GIT_COMMON: commonGitDir ?? gitFile,
+			SKILLS_MANIFEST: skillsManifest ?? join(hostDir, "unused-manifest"),
+		} : {}),
 	};
 	const env = {
 		HOME: join(scratch, "home"), TMPDIR: scratch, PATH: "/usr/bin:/bin", LANG: "C", TERM: "dumb",
@@ -123,7 +158,8 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 	const pool = join(hostHome, ".codey", "worktrees");
 	const bucket = dirname(workspace);
 	const managed = dirname(bucket) === pool && /^task-[A-Za-z0-9]{6}$/.test(bucket.slice(pool.length + 1)) && gitStat?.isFile();
-	const workerProfile = managed ? join(hostDir, "managed.sbpl") : profile;
+	const workerProfile = strictWritable ? join(hostDir, "strict-writable.sbpl") :
+		managed ? join(hostDir, "managed.sbpl") : profile;
 	const execute = (name, args, signal) => runSeatbelt({ workspace, node, params, env, policy: workerProfile, name, args, signal });
 	const readOnlyProfile = join(hostDir, "read-only.sbpl");
 	const executeReadOnly = (name, args, signal) => runSeatbelt({
@@ -159,7 +195,17 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 	}
 	try {
 		mkdirSync(env.HOME, { mode: 0o700 });
-		if (managed) writeFileSync(workerProfile, managedProfile(), { flag: "wx", mode: 0o600 });
+		if (strictWritable || managed) {
+			const base = managed ? managedProfile() : readFileSync(profile, "utf8");
+			const writableRules = strictWritable ? `
+(deny network*)
+(deny file-link)
+(deny file-write-unlink (literal (param "WORKSPACE")))
+(deny file-read* file-write* (literal (param "SKILLS_MANIFEST"))
+  (subpath (param "GIT_PRIVATE")) (subpath (param "GIT_COMMON")))
+` : "";
+			writeFileSync(workerProfile, base + writableRules, { flag: "wx", mode: 0o600 });
+		}
 		if (permissionCeiling !== undefined || planInspection) {
 			const rules = '\n(deny file-write* (subpath (param "WORKSPACE")))\n';
 			writeFileSync(readOnlyProfile, readFileSync(workerProfile, "utf8") + rules, { flag: "wx", mode: 0o600 });
@@ -168,10 +214,16 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		writeFileSync(hostProbe, "sandbox probe", { mode: 0o600 });
 		if (readFileSync(hostProbe, "utf8") !== "sandbox probe") throw new Error("Host preflight file is unreadable.");
 		const writeProbes = strictReadOnly ? [0, 1].map(() => join(workspace, `codey-write-probe-${randomUUID()}`)) : [];
+		const probeDir = strictWritable ? mkdtempSync(join(workspace, "codey-write-probe-")) : undefined;
+		const inside = probeDir && join(probeDir, "inside");
+		const gitProbe = gitStat?.isDirectory() ? join(gitFile, `codey-write-probe-${randomUUID()}`) :
+			gitStat ? gitFile : probeDir && join(probeDir, ".git");
 		try {
-			const result = await (permissionCeiling === undefined ? execute : executeReadOnly)("ready", {
+			const result = await (strictWritable || permissionCeiling === undefined ? execute : executeReadOnly)("ready", {
 				hostProbe, ...(strictReadOnly ? { readProbe, writeProbes } : {}),
+				...(strictWritable ? { writable: { inside, gitProbe, gitExists: Boolean(gitStat && !gitStat.isDirectory()) } } : {}),
 			}, signal);
+			if (inside && readFileSync(inside, "utf8") !== "sandbox probe") throw new Error("Workspace write probe had no effect.");
 			if (!result.ready) throw new Error("Seatbelt worker did not complete its startup check.");
 		} catch (error) {
 			if (signal?.aborted) throw error;
@@ -179,8 +231,13 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		} finally {
 			// Only a broken profile could have created either of these unique paths.
 			for (const path of writeProbes) rmSync(path, { force: true });
+			if (probeDir) {
+				rmSync(probeDir, { recursive: true, force: true });
+				if (gitStat?.isDirectory()) rmSync(gitProbe, { force: true });
+			}
 		}
 		if (strictReadOnly) return { execute: executeReadOnly, close, hostDir };
+		if (strictWritable) return { execute, executeReadOnly, close, hostDir };
 		return {
 			execute: permissionCeiling === "read-only" ? executeReadOnly : execute,
 			...(permissionCeiling === undefined ? {} : { executeReadOnly }),
