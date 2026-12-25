@@ -105,3 +105,13 @@ Auto saves sessions in `~/.codey/agent/sandbox-rpc-auto` scoped to the canonical
 Remember the effective mode with the native session reference. Restore an Auto conversation
 with that same mode and workspace. Keep existing ordinary, ACP, and legacy sandbox RPC sessions
 on their own transport. Codey does not migrate or downgrade an existing Auto conversation.
+
+## Strict Bot ACP v1
+
+Run `codey acp --probe-bot-capabilities` before configuring a Bot. It exits 0 and prints one JSON object with `protocolVersion: 1`, Node's `platform`, `readOnlySandbox` (`supported` or `unavailable`), `mcpIsolation: "gateway_only"`, `skillsIsolation: "allowlist_only"`, and `reasons` (an empty array on success, otherwise `sandbox_unsupported_platform` or `sandbox_preflight_failed`). The real worker verifies workspace read access, write denial in both Node and Bash, scratch writes, and denial of an outside canary. It needs no model, credentials, or session store.
+
+Launch `codey acp --sandbox=read-only --strict-bot [--allowed-skills-file=<path>]` from the project or set `--workspace` explicitly. Only use the connection if `initialize` reports `agentCapabilities._meta.y3BotStrict` with `protocolVersion: 1`, `sandbox: "read-only"`, `mode: "supervised"` and the same isolation values as the probe. The initialization preflight uses the canonical workspace. Do not fall back to non-strict ACP on error.
+
+Both `session/new` and `session/load` take fresh `mcpServers`, using ACP's `{type: "http", name, url, headers: [{name, value}]}` shape or `[]`. Codey uses MCP Streamable HTTP with an `initialize` handshake; it never discovers servers or loads extensions from disk. Transport headers and MCP session IDs stay inside the host adapter. Gateway denials are reported as failed tool calls without reconnecting or retrying the call. Plan and review are not supported in this mode.
+
+Run the real Seatbelt integration with `python3 codey/sandbox/macos/strict-bot.integration.py codey/bin/codey` after `npm ci --ignore-scripts` and `node codey/hydrate-model-data.mjs`. Both the model and the MCP gateway in the test are local mocks.

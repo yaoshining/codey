@@ -1,0 +1,35 @@
+// The capability probe runs before loading the ACP host or model runtime.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openSeatbelt } from "./macos/seatbelt.mjs";
+
+const isolation = { protocolVersion: 1, mcpIsolation: "gateway_only", skillsIsolation: "allowlist_only" };
+export const strictBotCapability = { ...isolation, sandbox: "read-only", mode: "supervised" };
+
+export async function probeBotCapabilities() {
+	const platform = process.platform;
+	let reasons = ["sandbox_unsupported_platform"];
+	if (platform === "darwin") {
+		let root;
+		try {
+			root = mkdtempSync("/private/tmp/codey-bot-probe-");
+			const workspace = join(root, "workspace");
+			mkdirSync(workspace);
+			const fixture = join(workspace, "read-probe");
+			writeFileSync(fixture, "sandbox probe");
+			const sandbox = await openSeatbelt(workspace, root, undefined, {
+				permissionCeiling: "read-only", strictReadOnly: true, readProbe: fixture,
+			});
+			sandbox.close();
+			reasons = [];
+		} catch {
+			reasons = ["sandbox_preflight_failed"];
+		} finally {
+			if (root) {
+				try { rmSync(root, { recursive: true, force: true }); }
+				catch { reasons = ["sandbox_preflight_failed"]; }
+			}
+		}
+	}
+	return { ...isolation, platform, readOnlySandbox: reasons.length ? "unavailable" : "supported", reasons };
+}

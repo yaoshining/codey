@@ -1,7 +1,7 @@
 // Fixed discovery roots. Project calls run in the existing Seatbelt worker.
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, opendirSync, openSync, readSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseFrontmatter } from "../../../packages/coding-agent/src/utils/frontmatter.ts";
 
 const maxHeader = 8 * 1024;
@@ -106,6 +106,32 @@ function readSkill(path, uid, name, full, external = false, expectedHash) {
 			return { name, description, ...(full ? { body } : {}), ...(sha256 ? { sha256 } : {}) };
 		} finally { closeSync(fd); }
 	} catch { /* Invalid or concurrently changed skills are unavailable. */ }
+}
+
+export function readAllowedSkills(path) {
+	const skills = new Map();
+	if (path === undefined) return skills;
+	const fail = () => new Error("Invalid --allowed-skills-file: expected a bounded JSON array of unique {name, path} entries pointing to valid skills.");
+	const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	let entries;
+	try {
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.size > 64 * 1024) throw fail();
+		const buffer = Buffer.alloc(stat.size + 1);
+		if (readSync(fd, buffer) !== stat.size) throw fail();
+		try { entries = JSON.parse(decoder.decode(buffer.subarray(0, stat.size))); }
+		catch { throw fail(); }
+	} finally { closeSync(fd); }
+	if (!Array.isArray(entries) || entries.length > maxCatalog) throw fail();
+	for (const entry of entries) {
+		if (!entry || Array.isArray(entry) || typeof entry !== "object" || Object.keys(entry).length !== 2 ||
+			!validName(entry.name) || skills.has(entry.name) || typeof entry.path !== "string" || !entry.path) throw fail();
+		const selectedPath = realpathSync(resolve(dirname(resolve(path)), entry.path));
+		const skill = readSkill(selectedPath, process.getuid(), entry.name, true);
+		if (!skill) throw fail();
+		skills.set(entry.name, skill);
+	}
+	return skills;
 }
 
 function trustDirectory(home, create = false) {

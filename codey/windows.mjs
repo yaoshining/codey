@@ -1,13 +1,16 @@
 // Native Windows entry: share the normal Codey runtime, not the macOS sandbox.
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { probeBotCapabilities } from "./sandbox/bot-capabilities.mjs";
 
 const t3 = process.argv[2] === "--codey-t3-entry";
 if (t3) process.argv.splice(2, 1);
 const args = process.argv.slice(2);
 const delimiter = args.indexOf("--");
 const options = delimiter < 0 ? args : args.slice(0, delimiter);
-if (args[0] === "sandbox" || args[0] === "acp" ||
+if (args.length === 2 && args[0] === "acp" && args[1] === "--probe-bot-capabilities") {
+	console.log(JSON.stringify(await probeBotCapabilities()));
+} else if (args[0] === "sandbox" || args[0] === "acp" ||
 	options.some((arg) => /^--(?:sandbox|native-auto(?:-plan)?)(?:=|$)/.test(arg))) {
 	console.error("This Codey mode requires the macOS sandbox. On Windows use Codey directly, or select the native Codey provider in Y3.");
 	process.exitCode = 78;

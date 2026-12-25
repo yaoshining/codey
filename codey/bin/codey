@@ -25,6 +25,10 @@ HAS_MACOS_SANDBOX=
 unset CODEY_ACP_ENTRY
 if [[ "${1:-}" == acp ]]; then
   shift
+  if [[ "$#" -eq 1 && "$1" == --probe-bot-capabilities ]]; then
+    unset NODE_OPTIONS NODE_PATH
+    exec node "$REPO_DIR/codey/sandbox/bot-probe-entry.mjs"
+  fi
   unset T3_ACP_MCP_ENDPOINT T3_ACP_MCP_AUTHORIZATION T3_ACP_MCP_NODE T3_ACP_MCP_ENTRYPOINT T3_ACP_MCP_CALL
   export CODEY_ACP_ENTRY=1
   HAS_MACOS_SANDBOX=1

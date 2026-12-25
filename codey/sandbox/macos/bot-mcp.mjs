@@ -1,0 +1,106 @@
+// Connect only transports explicitly supplied by the strict ACP client. They live on the host.
+import {
+	createMcpToolName, isMcpInputSchemaDeclarable, McpClient, McpError, McpHttpError,
+	normalizeMcpInputSchema, STATELESS_PROTOCOL_VERSION, StreamableHttpTransport, toMcpModelContent,
+} from "@earendil-works/pi-mcp";
+import { codeyVersion } from "../../version.mjs";
+
+const reservedHeaders = new Set([
+	"accept", "connection", "content-length", "content-type", "host", "last-event-id",
+	"mcp-protocol-version", "mcp-session-id", "proxy-authorization", "transfer-encoding", "upgrade",
+]);
+const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+export function validateBotMcp(entries) {
+	if (entries.length > 16) throw new Error("Strict Bot accepts at most 16 explicit MCP servers.");
+	const names = new Set();
+	return entries.map((entry) => {
+		if (!record(entry) || entry.type !== "http") throw new Error("Strict Bot accepts only HTTP MCP servers (type: http).");
+		const { name, url, headers = [] } = entry;
+		if (typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(name) || names.has(name)) {
+			throw new Error("Strict Bot MCP server names must be unique and use 1–64 letters, digits, hyphens or underscores.");
+		}
+		names.add(name);
+		const endpoint = typeof url === "string" ? URL.parse(url) : null;
+		if (!endpoint || !["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.hash) {
+			throw new Error("Strict Bot MCP requires an absolute HTTP(S) URL without embedded credentials or a fragment.");
+		}
+		if (!Array.isArray(headers)) throw new Error("MCP headers must be an array of name/value pairs.");
+		const checked = new Headers();
+		try {
+			for (const header of headers) {
+				if (!record(header) || typeof header.name !== "string" || typeof header.value !== "string" ||
+					reservedHeaders.has(header.name.toLowerCase()) || checked.has(header.name)) throw new Error();
+				checked.set(header.name, header.value);
+			}
+		} catch {
+			throw new Error("Invalid or duplicate MCP header.");
+		}
+		return { name, endpoint: endpoint.href, headers: Object.fromEntries(checked) };
+	});
+}
+
+function status(error) {
+	// The gateway can echo credentials in its error body or JSON-RPC message.
+	if (error instanceof McpHttpError) return ` (HTTP ${error.status})`;
+	if (error instanceof McpError) return ` (JSON-RPC ${error.code})`;
+	return "";
+}
+
+export async function connectBotMcp(servers, signal) {
+	const clients = [];
+	const tools = [];
+	const names = new Set();
+	const close = async () => { await Promise.allSettled(clients.map((client) => client.close())); };
+	try {
+		for (const { name, endpoint, headers } of servers) {
+			signal.throwIfAborted();
+			const client = new McpClient({ name: "Codey", version: codeyVersion, requestTimeoutMs: 10_000 });
+			clients.push(client);
+			try {
+				const transport = new StreamableHttpTransport({
+					url: endpoint, headers, openGetStream: false, maxMessageBytes: 1024 * 1024,
+					reconnect: { maxRetries: 0 },
+					fetch(url, init) {
+						if (new URL(url).href !== endpoint) throw new Error("MCP request left the explicit endpoint.");
+						const deadline = init.method === "DELETE" ? init.signal :
+							AbortSignal.any([signal, init.signal, AbortSignal.timeout(10_000)]);
+						return fetch(url, { ...init, redirect: "error", credentials: "omit", signal: deadline });
+					},
+				});
+				const initialized = await client.connect(transport);
+				// The stateless client can automatically reissue tools/call on a header mismatch.
+				if (initialized.protocolVersion === STATELESS_PROTOCOL_VERSION) throw new Error("MCP initialize is required.");
+				const listed = await client.listTools({ signal });
+				for (const tool of listed) {
+					const exposedName = createMcpToolName(name, tool.name, (candidate) => names.has(candidate));
+					if (names.has(exposedName) || !isMcpInputSchemaDeclarable(tool.inputSchema) || tools.length >= 256) {
+						throw new Error("Gateway tool names or schemas are unsupported, or the tool limit was exceeded.");
+					}
+					names.add(exposedName);
+					tools.push({
+						name: exposedName, label: exposedName, description: tool.description || `Call ${tool.name} on ${name}.`,
+						parameters: normalizeMcpInputSchema(tool.inputSchema),
+						async execute(_id, args, toolSignal) {
+							try {
+								const result = await client.callTool(tool.name, args, { signal: toolSignal });
+								const content = (await toMcpModelContent(name, result)).filter(({ type }) => type === "text");
+								return { content, details: undefined, isError: result.isError === true };
+							} catch (error) {
+								return { details: undefined, isError: true, content: [{
+									type: "text", text: `MCP gateway rejected or could not complete the tool call${status(error)}.`,
+								}] };
+							}
+						},
+					});
+				}
+			} catch (error) {
+				throw new Error(`Could not initialize or list tools for MCP gateway ${name}${status(error)}.`);
+			}
+		}
+		return { tools, close };
+	} catch (error) {
+		await close();
+		throw error;
+	}
+}

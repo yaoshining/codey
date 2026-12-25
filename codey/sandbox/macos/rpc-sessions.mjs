@@ -20,6 +20,8 @@ export const sandboxAcpSessions = (home, workspace, managedPermissions, planCapa
 	home, workspace, false, true, managedPermissions ? "sandbox-acp-permissions" : "sandbox-acp", planCapable,
 );
 
+export const strictBotAcpSessions = (home, workspace) => sandboxSessions(home, workspace, false, true, "sandbox-acp-strict-bot-v1");
+
 function sandboxSessions(home, workspace, ephemeral, acp, storeName = "sandbox-rpc", planCapable = false) {
 	const nativeAuto = storeName === "sandbox-rpc-auto";
 	const guidance = acp ? "Start a new Codey ACP chat in this workspace." :

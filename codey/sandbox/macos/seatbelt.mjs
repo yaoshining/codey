@@ -1,5 +1,6 @@
 // Run bounded tools under the fixed macOS backend, using pipes and an allowlisted environment.
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -65,7 +66,12 @@ export function validateWorkspaceRoots(workspace, hostHome, node = realpathSync(
 	}
 }
 
-export async function openSeatbelt(workspace, hostHome, signal, { permissionCeiling, planInspection = false } = {}) {
+export async function openSeatbelt(workspace, hostHome, signal, {
+	permissionCeiling, planInspection = false, strictReadOnly = false, readProbe,
+} = {}) {
+	if (strictReadOnly && (permissionCeiling !== "read-only" || planInspection)) {
+		throw new Error("Strict Seatbelt requires an exclusively read-only worker.");
+	}
 	const node = realpathSync(process.execPath);
 	validateWorkspaceRoots(workspace, hostHome, node);
 	const brew = ["/opt/homebrew", "/usr/local"].find((path) => node.startsWith(`${path}/Cellar/node`));
@@ -161,13 +167,20 @@ export async function openSeatbelt(workspace, hostHome, signal, { permissionCeil
 		const hostProbe = join(hostDir, "denied-probe");
 		writeFileSync(hostProbe, "sandbox probe", { mode: 0o600 });
 		if (readFileSync(hostProbe, "utf8") !== "sandbox probe") throw new Error("Host preflight file is unreadable.");
+		const writeProbes = strictReadOnly ? [0, 1].map(() => join(workspace, `codey-write-probe-${randomUUID()}`)) : [];
 		try {
-			const result = await (permissionCeiling === undefined ? execute : executeReadOnly)("ready", { hostProbe }, signal);
+			const result = await (permissionCeiling === undefined ? execute : executeReadOnly)("ready", {
+				hostProbe, ...(strictReadOnly ? { readProbe, writeProbes } : {}),
+			}, signal);
 			if (!result.ready) throw new Error("Seatbelt worker did not complete its startup check.");
 		} catch (error) {
 			if (signal?.aborted) throw error;
 			throw new SeatbeltUnavailableError(error.message, { cause: error });
+		} finally {
+			// Only a broken profile could have created either of these unique paths.
+			for (const path of writeProbes) rmSync(path, { force: true });
 		}
+		if (strictReadOnly) return { execute: executeReadOnly, close, hostDir };
 		return {
 			execute: permissionCeiling === "read-only" ? executeReadOnly : execute,
 			...(permissionCeiling === undefined ? {} : { executeReadOnly }),

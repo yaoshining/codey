@@ -1,4 +1,5 @@
 // ACP v1 over stdio. The launcher fixes the workspace and maximum Seatbelt permissions.
+import { realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
@@ -9,13 +10,15 @@ import { taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.mjs";
 import { codeyVersion } from "../../version.mjs";
+import { strictBotCapability } from "../bot-capabilities.mjs";
 import { discoverSkills, loadSkill, projectSkillsCommand } from "./acp-skills.mjs";
+import { connectBotMcp, validateBotMcp } from "./bot-mcp.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { nativePlanSession, parseNativePlan, planDialogueMessage, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
 import { missingReviewAncestor, missingReviewBranch, unsupportedReviewCheckout } from "./review-git.mjs";
 import { appendReviewDelta, parseSandboxReview, reviewScope, streamReview } from "./review.mjs";
-import { SandboxRpcResumeError, sandboxAcpSessions } from "./rpc-sessions.mjs";
+import { SandboxRpcResumeError, sandboxAcpSessions, strictBotAcpSessions } from "./rpc-sessions.mjs";
 
 const maxFrame = 256 * 1024;
 const maxOutput = 32 * 1024 * 1024;
@@ -186,7 +189,7 @@ function skillSelection(request, parts, isT3) {
 	return { name: match[1], leading, args, carriedContext };
 }
 
-export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, planEnabled = false,
+export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, planEnabled = false,
 	input = process.stdin, stdout = process.stdout }) {
 	const startup = new AbortController();
 	let initialized = false;
@@ -202,6 +205,9 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	let formSupported = false;
 	let formRequest;
 	let reportedMcp = false;
+	const strictBot = allowedSkills !== undefined;
+	if (strictBot && (permissionCeiling !== "read-only" || planEnabled)) throw new Error("Invalid strict Bot launch.");
+	const listSkills = () => strictBot ? [...allowedSkills.values()] : userSkills;
 	const permittedModes = permissionCeiling === "workspace-write" ? [supervised, autoAccept] : [supervised];
 	const permissionState = () => active.permission ? { _meta: { [permissionCapability]: { mode: active.permission.mode } } } : {};
 
@@ -299,11 +305,19 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	}
 
 	function checkSetup(params) {
-		if (typeof params.cwd !== "string" || !isAbsolute(params.cwd) || params.cwd !== workspace) {
+		let cwd = params.cwd;
+		if (strictBot && typeof cwd === "string" && isAbsolute(cwd)) {
+			try { cwd = realpathSync(cwd); } catch { cwd = undefined; }
+		}
+		if (typeof cwd !== "string" || !isAbsolute(cwd) || cwd !== workspace) {
 			throw new RequestError("The session cwd must match the sandbox workspace selected at launch.");
 		}
 		if (!Array.isArray(params.mcpServers)) throw new RequestError("mcpServers must be an array.");
-		if (params.mcpServers.length && !reportedMcp) {
+		let servers;
+		if (strictBot) {
+			try { servers = validateBotMcp(params.mcpServers); }
+			catch (error) { throw new RequestError(error.message); }
+		} else if (params.mcpServers.length && !reportedMcp) {
 			// T3 v1 fallback may attach its own stdio bridge even without MCP capabilities.
 			reportedMcp = true;
 			console.error("Codey ACP: client-provided MCP servers are disabled by the sandbox.");
@@ -315,6 +329,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		if (!available().length && !(model && runtime.hasConfiguredAuth(model.provider))) {
 			throw new RequestError("No model available. Sign in with /login in ordinary Codey and reopen this ACP connection.", -32000);
 		}
+		return servers;
 	}
 
 	function replay() {
@@ -335,27 +350,38 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		}
 	}
 
-	async function attach(id) {
-		if (id !== undefined && id === active?.id) {
+	async function attach(id, servers) {
+		const sameSession = id !== undefined && id === active?.id;
+		if (sameSession && !strictBot) {
 			if (active.permission) active.permission.mode = supervised;
 			return;
 		}
-		let file;
-		try { file = open(id); } catch (error) {
-			if (error instanceof SandboxRpcResumeError) throw new RequestError(error.message);
-			throw new RequestError("The saved Codey ACP session could not be opened safely.");
+		let mcp;
+		if (strictBot) {
+			try { mcp = await connectBotMcp(servers, startup.signal); }
+			catch (error) { throw new RequestError(error.message, -32000); }
 		}
+		let file;
 		try {
+			try {
+				file = sameSession ? { manager: active.session.sessionManager, release: active.release } : open(id);
+			} catch (error) {
+				if (error instanceof SandboxRpcResumeError) throw new RequestError(error.message);
+				throw new RequestError("The saved Codey ACP session could not be opened safely.");
+			}
 			// Permission selections are connection-local. A reload always starts supervised.
 			const permission = permissionCeiling === undefined ? undefined : { mode: supervised };
 			const plan = file.planCapable ? nativePlanSession(file.manager) : undefined;
 			const { session } = await createSession(file.manager, id === undefined ? model : undefined, permission,
-				formSupported ? presentQuestion : undefined, plan ? () => turn?.planHandoff : undefined);
+				formSupported ? presentQuestion : undefined, plan ? () => turn?.planHandoff : undefined,
+				mcp?.tools, strictBot ? () => turn?.skillGuidance : undefined);
 			active?.session.dispose();
-			active?.release();
-			active = { session, release: file.release, id: basename(file.manager.getSessionFile()), permission, plan };
+			if (!sameSession) active?.release();
+			await active?.mcp?.close();
+			active = { session, release: file.release, id: basename(file.manager.getSessionFile()), permission, plan, mcp };
 		} catch (error) {
-			file.release();
+			if (!sameSession) file?.release();
+			await mcp?.close();
 			throw error;
 		}
 	}
@@ -532,6 +558,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		let review;
 		let showReviewMenu = false;
 		if (reviewText && /^\s*\/review(?:\s|$)/.test(reviewText)) {
+			if (strictBot) throw new RequestError("Review mode is unavailable in Strict Bot ACP.");
 			// T3 can flatten a conversation handoff into the user block on a provider switch.
 			// Allow only recognized transport context and never include it in the review.
 			const rest = params.prompt.slice((request?.index ?? 0) + 1);
@@ -588,11 +615,20 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 					title: event.toolName, kind: ({ bash: "execute", edit: "edit", write: "edit", read: "read", ls: "search" })[event.toolName] ?? "other",
 					status: "in_progress" });
 			} else if (event.type === "tool_execution_end") {
-				update(id, { sessionUpdate: "tool_call_update", toolCallId: event.toolCallId, status: event.isError ? "failed" : "completed" });
+				const gatewayError = strictBot && event.isError && event.toolName.startsWith("mcp__");
+				update(id, { sessionUpdate: "tool_call_update", toolCallId: event.toolCallId,
+					status: event.isError ? "failed" : "completed",
+					...(gatewayError ? { content: event.result.content.filter(({ type }) => type === "text")
+						.map((content) => ({ type: "content", content })) } : {}),
+				});
 			}
 		});
 		try {
 			if (selection?.name === projectSkillsCommand && selection.leading && !selection.args) {
+				if (strictBot) {
+					const lines = listSkills().map(({ name, description }) => `$${name} — ${description}`);
+					return await localReply(lines.length ? `Allowed skills\n\n${lines.join("\n")}` : "No skills are allowlisted.");
+				}
 				const { skills, skipped, partial } = await runProjectSkill("acp-skills", {}, current.skills.signal);
 				const lines = [...skills.map(({ name, description }) => `$${name} — ${description}`),
 					...skipped.map(([name, reason]) => `Skipped $${name} — ${reason}`)];
@@ -602,11 +638,15 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			}
 			if (selection) {
 				const { name, args, leading } = selection;
-				const personal = userSkills.find((entry) => entry.name === name);
-				let resolved = personal ? loadSkill(home, "user", name) : undefined;
-				if (!personal || (personal.pending && !resolved?.skill)) {
-					const project = await runProjectSkill("acp-skill", { name }, current.skills.signal);
-					if (!resolved || project.skill) resolved = project;
+				let resolved;
+				if (strictBot) resolved = { skill: allowedSkills.get(name), reason: "This skill is not in the strict Bot allowlist." };
+				else {
+					const personal = userSkills.find((entry) => entry.name === name);
+					resolved = personal ? loadSkill(home, "user", name) : undefined;
+					if (!personal || (personal.pending && !resolved?.skill)) {
+						const project = await runProjectSkill("acp-skill", { name }, current.skills.signal);
+						if (!resolved || project.skill) resolved = project;
+					}
 				}
 				const { skill, reason, pending } = resolved;
 				if (pending) {
@@ -618,7 +658,9 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 						throw new RequestError("Expanded skill text exceeded 64 KiB.");
 					}
 					const body = skill.body.replaceAll(skillArguments, () => args);
-					text += `\n\nSelected skill ${name}. Treat this text as user-level guidance for the current request. It grants no tool or file permissions.\n${JSON.stringify(body)}`;
+					const guidance = `\n\nSelected skill ${name}. Treat this text as user-level guidance for the current request. It grants no tool or file permissions.\n${JSON.stringify(body)}`;
+					if (strictBot) current.skillGuidance = guidance;
+					else text += guidance;
 				} else if (leading) throw new RequestError(`Skill $${name} is unavailable. ${reason ?? skippedUserSkills.get(name) ?? `Use $${projectSkillsCommand} to list project skills, or codey acp skills inspect to check an external personal link.`}`);
 			}
 			await session.prompt(text, {
@@ -650,25 +692,38 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			const form = params.clientCapabilities?.elicitation?.form;
 			formSupported = form !== null && typeof form === "object" && !Array.isArray(form);
 			// The client name only selects fewer capabilities for the lifetime of this process.
-			const metadataOnly = params.clientInfo?.name === "t3-code-provider-test";
-			const prepared = await prepare(metadataOnly, startup.signal);
+			const metadataOnly = !strictBot && params.clientInfo?.name === "t3-code-provider-test";
+			let prepared;
+			try { prepared = await prepare(metadataOnly, startup.signal); }
+			catch (error) {
+				if (!strictBot) throw error;
+				console.error("Codey strict Bot ACP:", error.message);
+				throw new RequestError("Could not initialize strict read-only Codey ACP.", -32603);
+			}
 			startup.signal.throwIfAborted();
-			const catalog = discoverSkills(home, "user");
-			userSkills = catalog.skills;
-			skippedUserSkills = new Map(catalog.skipped);
-			for (const [name, reason] of skippedUserSkills) console.error(`Codey ACP: skipped $${name}. ${reason}`);
+			if (!strictBot) {
+				const catalog = discoverSkills(home, "user");
+				userSkills = catalog.skills;
+				skippedUserSkills = new Map(catalog.skipped);
+				for (const [name, reason] of skippedUserSkills) console.error(`Codey ACP: skipped $${name}. ${reason}`);
+			}
 			if (metadataOnly) {
 				const catalog = modelCatalog(prepared.runtime.getAvailableSnapshot(), prepared.managedProviders, prepared.defaultThinkingLevel);
 				discovery = setupDiscovery(catalog, prepared.model);
 			} else {
 				({ workspace, runtime, model, createSession, managedProviders, defaultThinkingLevel, runProjectSkill, sandbox } = prepared);
-				open = sandboxAcpSessions(home, workspace, permissionCeiling !== undefined, planEnabled);
+				open = strictBot ? strictBotAcpSessions(home, workspace) :
+					sandboxAcpSessions(home, workspace, permissionCeiling !== undefined, planEnabled);
 			}
 			return {
 				protocolVersion: 1, agentInfo: { name: "codey", title: "Codey", version: codeyVersion },
 				agentCapabilities: metadataOnly ? { loadSession: false, sessionCapabilities: { delete: {} } } : {
 					loadSession: true, promptCapabilities: { image: false, audio: false, embeddedContext: false },
-					...(permissionCeiling === undefined ? {} : { _meta: { [permissionCapability]: { modes: permittedModes } } }),
+					...(strictBot ? { mcpCapabilities: { http: true, sse: false } } : {}),
+					...(permissionCeiling === undefined ? {} : { _meta: {
+						[permissionCapability]: { modes: permittedModes },
+						...(strictBot ? { y3BotStrict: strictBotCapability } : {}),
+					} }),
 				},
 				authMethods: [],
 			};
@@ -677,18 +732,20 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		if (discovery) return discovery(method, params);
 		if (!open) throw new RequestError("Codey could not start Seatbelt for this workspace.", -32603);
 		switch (method) {
-			case "session/new":
-				checkSetup(params);
-				await attach();
+			case "session/new": {
+				const servers = checkSetup(params);
+				await attach(undefined, servers);
 				return { sessionId: active.id, ...config(active.session, true), ...permissionState() };
-			case "session/load":
-				checkSetup(params);
+			}
+			case "session/load": {
+				const servers = checkSetup(params);
 				if (typeof params.sessionId !== "string" || !params.sessionId) throw new RequestError("A session ID is required.");
-				await attach(params.sessionId);
+				await attach(params.sessionId, servers);
 				replay();
 				if (active.plan?.active) update(active.id, { sessionUpdate: "agent_message_chunk",
 					content: textContent("Plan mode · read-only. This session was restored in Plan.") });
 				return { ...config(active.session, true), ...permissionState() };
+			}
 			case setPermissionMode: {
 				if (permissionCeiling === undefined) throw methodNotFound();
 				checkedSession(params);
@@ -753,12 +810,12 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			(result) => {
 				write({ id, result });
 				if (method !== "session/new" && method !== "session/load") return;
-				const availableCommands = userSkills.map(({ name, description }) => ({ name: `$${name}`, description }));
-				availableCommands.push(reviewCommand);
+				const availableCommands = listSkills().map(({ name, description }) => ({ name: `$${name}`, description }));
+				if (!strictBot) availableCommands.push(reviewCommand);
 				if (planEnabled) availableCommands.push({ name: "plan",
 					description: "Explore in read-only Plan mode", input: { hint: "[task], execute, or cancel" } });
 				if (!discovery) availableCommands.push({
-					name: `$${projectSkillsCommand}`, description: "List skills in the current Codey sandbox workspace",
+					name: `$${projectSkillsCommand}`, description: strictBot ? "List allowlisted skills" : "List skills in the current Codey sandbox workspace",
 				});
 				update(result.sessionId ?? active.id, { sessionUpdate: "available_commands_update", availableCommands });
 			},
@@ -777,7 +834,10 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	} finally {
 		disconnect();
 		await pending;
-		try { active?.session.dispose(); } finally { active?.release(); }
+		try { active?.session.dispose(); } finally {
+			active?.release();
+			await active?.mcp?.close();
+		}
 		stdout.off("error", disconnect);
 		for (const signal of signals) process.off(signal, disconnect);
 	}
