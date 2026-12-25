@@ -156,6 +156,7 @@ jobs:
       - name: Test strict Bot on macOS Seatbelt
         run: |
           node --import ./packages/coding-agent/src/experimental/source-resolver.ts --test codey/sandbox/macos/bot-approval.test.mjs
+          node --test codey/sandbox/bot-capabilities.test.mjs
           python3 -u codey/sandbox/macos/strict-bot.integration.py codey/bin/codey
           python3 -u codey/sandbox/macos/strict-bot-writable.integration.py codey/bin/codey
 

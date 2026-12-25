@@ -149,10 +149,11 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 	const dyldCache = systemDyldCache();
 	const hostDir = mkdtempSync("/private/tmp/codey-sandbox-host-");
 	const scratch = scratchRoot ?? mkdtempSync("/private/tmp/codey-sandbox-worker-");
+	let retainHostDir = false;
 	const close = () => {
 		// The worker can populate its directory with links. rmSync removes those links themselves.
 		rmSync(scratch, { recursive: true, force: true });
-		rmSync(hostDir, { recursive: true, force: true });
+		if (!retainHostDir) rmSync(hostDir, { recursive: true, force: true });
 	};
 	const params = {
 		WORKSPACE: workspace, SCRATCH: scratch, INSTALL: install, NODE: node,
@@ -182,18 +183,21 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		if (!reaper) return runSeatbelt({ workspace, node, params, env, policy, name, args, signal });
 		signal?.throwIfAborted();
 		const dir = mkdtempSync(join(scratch, "call-"));
-		let scope;
+		let scopeDir, scope;
 		try {
-			scope = mkdtempSync(join(hostDir, "call-"));
-			const marker = join(scope, "marker"), control = join(scope, "control");
+			scopeDir = mkdtempSync(join(hostDir, "call-"));
+			const marker = join(scopeDir, "marker"), control = join(scopeDir, "control");
+			scope = { reaper, marker, control, cleanupFailed: false };
 			const home = join(dir, "home");
 			mkdirSync(home, { mode: 0o700 });
 			for (const path of [marker, control]) writeFileSync(path, "", { mode: 0o600 });
 			return await runSeatbelt({ workspace, node, params: { ...params, SCRATCH: dir, SCOPE_MARKER: marker, SCOPE_CONTROL: control },
 				env: { ...env, HOME: home, TMPDIR: dir, CODEY_SCOPED_WORKER: name === "ready" ? "ready" : "tool" }, policy, name, args, signal,
-				scope: { reaper, marker, control } });
+				scope });
 		} finally {
-			for (const path of [dir, scope]) if (path) rmSync(path, { recursive: true, force: true });
+			if (scope?.cleanupFailed) retainHostDir = true;
+			rmSync(dir, { recursive: true, force: true });
+			if (scopeDir && !scope?.cleanupFailed) rmSync(scopeDir, { recursive: true, force: true });
 		}
 	}
 	const execute = (name, args, signal) => run(workerProfile, name, args, signal);
@@ -313,7 +317,16 @@ function runSeatbelt({ workspace, node, params, env, policy = profile, name, arg
 		let bytes = 0;
 		let failure, exited = false, controlTask, finalCleanup;
 		let control = scope && (name === "ready" || name === "bash") ? Buffer.alloc(0) : undefined;
-		const reap = (keep, action = "reap") => exec(scope.reaper, [scope.marker, scope.control, String(keep), action]);
+		async function reap(keep, action = "reap") {
+			for (let attempts = action === "reap" ? 3 : 1; ; --attempts) {
+				try {
+					await exec(scope.reaper, [scope.marker, scope.control, String(keep), action]);
+					return;
+				} catch (error) {
+					if (attempts === 1) throw error;
+				}
+			}
+		}
 		const terminate = (message) => {
 			if (failure) return;
 			failure = new Error(message);
@@ -364,8 +377,9 @@ function runSeatbelt({ workspace, node, params, env, policy = profile, name, arg
 		child.on("exit", () => {
 			exited = true;
 			if (scope) {
-				finalCleanup = Promise.resolve(controlTask).then(() => reap(0)).catch(() => {
-					failure = new Error("Seatbelt worker process cleanup failed.");
+				finalCleanup = Promise.resolve(controlTask).then(() => reap(0)).catch((cause) => {
+					scope.cleanupFailed = true;
+					failure = new Error(`Seatbelt worker process cleanup failed; retained marker at ${scope.marker}.`, { cause });
 					child.stdout.destroy();
 					child.stderr.destroy();
 				});
