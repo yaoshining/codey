@@ -1,9 +1,11 @@
 // Run bounded tools under the fixed macOS backend, using pipes and an allowlisted environment.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, opendirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { reviewGitDirectories } from "./review-git.mjs";
 
 export const install = realpathSync(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -13,6 +15,20 @@ const profile = fileURLToPath(new URL("./profile.sbpl", import.meta.url));
 const reviewRules = fileURLToPath(new URL("./review.sbpl", import.meta.url));
 const resolver = pathToFileURL(join(install, "packages/coding-agent/src/experimental/source-resolver.ts")).href;
 const outputLimit = 1024 * 1024;
+const exec = promisify(execFile);
+const reaperSource = fileURLToPath(new URL("./reap-worker.c", import.meta.url));
+
+async function loopbackListener(server, signal) {
+	signal?.throwIfAborted();
+	await new Promise((resolve, reject) => {
+		server.once("error", reject);
+		server.listen({ host: "127.0.0.1", port: 0, signal }, resolve);
+		const aborted = () => reject(signal.reason);
+		signal?.addEventListener("abort", aborted, { once: true });
+		server.once("close", () => signal?.removeEventListener("abort", aborted));
+	});
+	return server.address().port;
+}
 
 export class SeatbeltUnavailableError extends Error {}
 
@@ -88,7 +104,7 @@ function validateWritableTree(workspace) {
 }
 
 export async function openSeatbelt(workspace, hostHome, signal, {
-	permissionCeiling, planInspection = false, strictReadOnly = false, readProbe, strictWritable = false, skillsManifest,
+	permissionCeiling, planInspection = false, strictReadOnly = false, readProbe, strictWritable = false, skillsManifest, scratchRoot,
 } = {}) {
 	if (strictReadOnly && (permissionCeiling !== "read-only" || planInspection)) {
 		throw new Error("Strict Seatbelt requires an exclusively read-only worker.");
@@ -106,7 +122,7 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 	if (gitStat?.isFile()) {
 		if (gitStat.size > 4096) throw new Error("The linked worktree's .git pointer is too large.");
 		const pointer = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(readFileSync(gitFile, "utf8"));
-		const privateDir = pointer && realpathSync(resolve(workspace, pointer[1]));
+		const privateDir = pointer && realpathSync.native(resolve(workspace, pointer[1]));
 		if (!privateDir || contains(workspace, privateDir)) {
 			throw new Error("The linked worktree must keep its Git metadata outside the writable workspace.");
 		}
@@ -116,7 +132,7 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		if (commonStat) {
 			if (!commonStat.isFile() || commonStat.size > 4096) throw new Error("Unsupported Git common directory pointer.");
 			const common = readFileSync(commonFile, "utf8").replace(/\r?\n$/, "");
-			commonGitDir = common && !/[\r\n]/.test(common) && realpathSync(resolve(privateDir, common));
+			commonGitDir = common && !/[\r\n]/.test(common) && realpathSync.native(resolve(privateDir, common));
 			if (!commonGitDir || contains(workspace, commonGitDir)) {
 				throw new Error("The linked worktree's common Git directory must be outside the writable workspace.");
 			}
@@ -132,7 +148,7 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 	}
 	const dyldCache = systemDyldCache();
 	const hostDir = mkdtempSync("/private/tmp/codey-sandbox-host-");
-	const scratch = mkdtempSync("/private/tmp/codey-sandbox-worker-");
+	const scratch = scratchRoot ?? mkdtempSync("/private/tmp/codey-sandbox-worker-");
 	const close = () => {
 		// The worker can populate its directory with links. rmSync removes those links themselves.
 		rmSync(scratch, { recursive: true, force: true });
@@ -160,11 +176,28 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 	const managed = dirname(bucket) === pool && /^task-[A-Za-z0-9]{6}$/.test(bucket.slice(pool.length + 1)) && gitStat?.isFile();
 	const workerProfile = strictWritable ? join(hostDir, "strict-writable.sbpl") :
 		managed ? join(hostDir, "managed.sbpl") : profile;
-	const execute = (name, args, signal) => runSeatbelt({ workspace, node, params, env, policy: workerProfile, name, args, signal });
 	const readOnlyProfile = join(hostDir, "read-only.sbpl");
-	const executeReadOnly = (name, args, signal) => runSeatbelt({
-		workspace, node, params, env, policy: readOnlyProfile, name, args, signal,
-	});
+	const reaper = strictWritable ? join(hostDir, "reap-worker") : undefined;
+	async function run(policy, name, args, signal) {
+		if (!reaper) return runSeatbelt({ workspace, node, params, env, policy, name, args, signal });
+		signal?.throwIfAborted();
+		const dir = mkdtempSync(join(scratch, "call-"));
+		let scope;
+		try {
+			scope = mkdtempSync(join(hostDir, "call-"));
+			const marker = join(scope, "marker"), control = join(scope, "control");
+			const home = join(dir, "home");
+			mkdirSync(home, { mode: 0o700 });
+			for (const path of [marker, control]) writeFileSync(path, "", { mode: 0o600 });
+			return await runSeatbelt({ workspace, node, params: { ...params, SCRATCH: dir, SCOPE_MARKER: marker, SCOPE_CONTROL: control },
+				env: { ...env, HOME: home, TMPDIR: dir, CODEY_SCOPED_WORKER: name === "ready" ? "ready" : "tool" }, policy, name, args, signal,
+				scope: { reaper, marker, control } });
+		} finally {
+			for (const path of [dir, scope]) if (path) rmSync(path, { recursive: true, force: true });
+		}
+	}
+	const execute = (name, args, signal) => run(workerProfile, name, args, signal);
+	const executeReadOnly = (name, args, signal) => run(readOnlyProfile, name, args, signal);
 	let reviewPolicy;
 	async function collectReview(signal, args) {
 		signal.throwIfAborted();
@@ -199,6 +232,10 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 			const base = managed ? managedProfile() : readFileSync(profile, "utf8");
 			const writableRules = strictWritable ? `
 (deny network*)
+; The inherited policy identifies even children that change session, cwd or environment.
+(deny system-mac-syscall (mac-policy-name "Sandbox"))
+(allow file-read-data (literal (param "SCOPE_MARKER")))
+(deny file-read-data (literal (param "SCOPE_CONTROL")))
 (deny file-link)
 (deny file-write-unlink (literal (param "WORKSPACE")))
 (deny file-read* file-write* (literal (param "SKILLS_MANIFEST"))
@@ -216,12 +253,23 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		const writeProbes = strictReadOnly ? [0, 1].map(() => join(workspace, `codey-write-probe-${randomUUID()}`)) : [];
 		const probeDir = strictWritable ? mkdtempSync(join(workspace, "codey-write-probe-")) : undefined;
 		const inside = probeDir && join(probeDir, "inside");
-		const gitProbe = gitStat?.isDirectory() ? join(gitFile, `codey-write-probe-${randomUUID()}`) :
-			gitStat ? gitFile : probeDir && join(probeDir, ".git");
+		const gitDirs = strictWritable ? (gitStat?.isDirectory() ? [gitFile] : [privateGitDir, commonGitDir].filter(Boolean)) : [];
+		const gitCreates = [...new Set(gitDirs)].map((dir) => join(dir, `codey-write-probe-${randomUUID()}`));
+		const gitOpens = gitStat?.isFile() ? [gitFile] : [];
+		if (!gitStat && probeDir) gitCreates.push(join(probeDir, ".git"));
+		const listener = strictWritable ? createServer((socket) => socket.destroy()) : undefined;
 		try {
+			let networkPort;
+			if (listener) {
+				const [port] = await Promise.all([loopbackListener(listener, signal),
+					exec("/usr/bin/cc", ["-O2", "-Wall", "-Wextra", "-Werror", reaperSource, "-o", reaper], {
+						cwd: hostDir, env: { PATH: "/usr/bin:/bin", HOME: "/var/empty", TMPDIR: hostDir }, timeout: 5000, signal,
+					})]);
+				networkPort = port;
+			}
 			const result = await (strictWritable || permissionCeiling === undefined ? execute : executeReadOnly)("ready", {
 				hostProbe, ...(strictReadOnly ? { readProbe, writeProbes } : {}),
-				...(strictWritable ? { writable: { inside, gitProbe, gitExists: Boolean(gitStat && !gitStat.isDirectory()) } } : {}),
+				...(strictWritable ? { writable: { inside, gitCreates, gitOpens, networkPort } } : {}),
 			}, signal);
 			if (inside && readFileSync(inside, "utf8") !== "sandbox probe") throw new Error("Workspace write probe had no effect.");
 			if (!result.ready) throw new Error("Seatbelt worker did not complete its startup check.");
@@ -229,12 +277,10 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 			if (signal?.aborted) throw error;
 			throw new SeatbeltUnavailableError(error.message, { cause: error });
 		} finally {
-			// Only a broken profile could have created either of these unique paths.
-			for (const path of writeProbes) rmSync(path, { force: true });
-			if (probeDir) {
-				rmSync(probeDir, { recursive: true, force: true });
-				if (gitStat?.isDirectory()) rmSync(gitProbe, { force: true });
-			}
+			listener?.close();
+			// Only a broken profile could have created any of these unique paths.
+			for (const path of [...writeProbes, ...gitCreates]) rmSync(path, { force: true });
+			if (probeDir) rmSync(probeDir, { recursive: true, force: true });
 		}
 		if (strictReadOnly) return { execute: executeReadOnly, close, hostDir };
 		if (strictWritable) return { execute, executeReadOnly, close, hostDir };
@@ -254,7 +300,7 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 	}
 }
 
-function runSeatbelt({ workspace, node, params, env, policy = profile, name, args, signal }) {
+function runSeatbelt({ workspace, node, params, env, policy = profile, name, args, signal, scope }) {
 	const input = JSON.stringify({ name, args });
 	if (Buffer.byteLength(input) > outputLimit) throw new Error("Tool input exceeds 1 MiB.");
 	if (signal?.aborted) throw new Error("Operation cancelled.");
@@ -265,10 +311,39 @@ function runSeatbelt({ workspace, node, params, env, policy = profile, name, arg
 	return new Promise((resolveResult, reject) => {
 		const out = [], err = [];
 		let bytes = 0;
-		let failure;
+		let failure, exited = false, controlTask, finalCleanup;
+		let control = scope && (name === "ready" || name === "bash") ? Buffer.alloc(0) : undefined;
+		const reap = (keep, action = "reap") => exec(scope.reaper, [scope.marker, scope.control, String(keep), action]);
 		const terminate = (message) => {
-			failure ??= new Error(message);
-			try { process.kill(-child.pid, "SIGKILL"); } catch { /* Process group already exited. */ }
+			if (failure) return;
+			failure = new Error(message);
+			if (exited || !child.pid) return;
+			if (scope) {
+				// The reaper sweeps the whole group and detached descendants on exit.
+				child.kill("SIGKILL");
+			} else {
+				try { process.kill(-child.pid, "SIGKILL"); } catch { /* Process group already exited. */ }
+			}
+		};
+		const handleControl = (chunk) => {
+			const data = Buffer.concat([control, chunk]);
+			const newline = data.indexOf(10);
+			if (newline === -1) {
+				control = data;
+				return;
+			}
+			const line = data.toString("utf8", 0, newline);
+			control = undefined;
+			if (name === "ready" && line === '{"checkScope":true}') {
+				controlTask = reap(child.pid, "verify").then(() => child.stdin.end(), () => terminate("Seatbelt worker scope verification failed."));
+			} else if (name === "bash" && line === '{"bashExited":true}') {
+				// A background job can hold the shell's output pipes open after bash exits.
+				controlTask = reap(child.pid).catch(() => terminate("Seatbelt worker process cleanup failed."));
+			} else {
+				out.push(data);
+				return;
+			}
+			out.push(data.subarray(newline + 1));
 		};
 		const seconds = ["ready", "acp-skills", "acp-skill", "plan-inspect"].includes(name) ? 15 : name === "review" ? 20 : name === "bash" && Number.isFinite(args.timeout)
 			? Math.min(120, Math.max(1, args.timeout))
@@ -281,12 +356,24 @@ function runSeatbelt({ workspace, node, params, env, policy = profile, name, arg
 			stream.on("data", (chunk) => {
 				bytes += chunk.length;
 				if (bytes > outputLimit) terminate("Seatbelt worker output exceeded 1 MiB.");
+				else if (chunks === out && control !== undefined) handleControl(chunk);
 				else chunks.push(chunk);
 			});
 		}
 		child.on("error", (error) => { failure ??= error; });
+		child.on("exit", () => {
+			exited = true;
+			if (scope) {
+				finalCleanup = Promise.resolve(controlTask).then(() => reap(0)).catch(() => {
+					failure = new Error("Seatbelt worker process cleanup failed.");
+					child.stdout.destroy();
+					child.stderr.destroy();
+				});
+			}
+		});
 		child.stdin.on("error", () => {});
-		child.on("close", (code, exitSignal) => {
+		child.on("close", async (code, exitSignal) => {
+			await Promise.all([controlTask, finalCleanup]);
 			clearTimeout(timeout);
 			signal?.removeEventListener("abort", cancel);
 			if (failure) return reject(failure);
@@ -303,6 +390,7 @@ function runSeatbelt({ workspace, node, params, env, policy = profile, name, arg
 				reject(error);
 			}
 		});
-		child.stdin.end(input);
+		if (scope && name === "ready") child.stdin.write(`${input}\n`);
+		else child.stdin.end(input);
 	});
 }

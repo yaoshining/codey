@@ -14,18 +14,19 @@ export const strictWritableCapability = {
 async function probeWritable(platform) {
 	let reasons = ["sandbox_unsupported_platform"];
 	if (platform === "darwin") {
+		const deadline = AbortSignal.timeout(950);
 		let root;
 		try {
 			root = mkdtempSync("/private/tmp/codey-bot-write-probe-");
 			const workspace = join(root, "workspace");
 			mkdirSync(workspace);
-			const sandbox = await openSeatbelt(workspace, root, undefined, {
+			const sandbox = await openSeatbelt(workspace, root, deadline, {
 				permissionCeiling: "workspace-write", strictWritable: true,
 			});
 			sandbox.close();
 			reasons = [];
 		} catch {
-			reasons = ["writable_sandbox_preflight_failed"];
+			reasons = [deadline.aborted ? "writable_sandbox_preflight_timeout" : "writable_sandbox_preflight_failed"];
 		} finally {
 			if (root) {
 				try { rmSync(root, { recursive: true, force: true }); }
@@ -39,8 +40,7 @@ async function probeWritable(platform) {
 	};
 }
 
-export async function probeBotCapabilities() {
-	const platform = process.platform;
+async function probeReadOnly(platform) {
 	let reasons = ["sandbox_unsupported_platform"];
 	if (platform === "darwin") {
 		let root;
@@ -64,6 +64,11 @@ export async function probeBotCapabilities() {
 			}
 		}
 	}
-	return { ...isolation, platform, readOnlySandbox: reasons.length ? "unavailable" : "supported", reasons,
-		strictWritable: await probeWritable(platform) };
+	return reasons;
+}
+
+export async function probeBotCapabilities() {
+	const platform = process.platform;
+	const [reasons, strictWritable] = await Promise.all([probeReadOnly(platform), probeWritable(platform)]);
+	return { ...isolation, platform, readOnlySandbox: reasons.length ? "unavailable" : "supported", reasons, strictWritable };
 }

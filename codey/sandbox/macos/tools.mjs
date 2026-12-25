@@ -6,7 +6,7 @@ import { createLsToolDefinition } from "../../../packages/coding-agent/src/core/
 import { createReadToolDefinition } from "../../../packages/coding-agent/src/core/tools/read.ts";
 import { createWriteToolDefinition } from "../../../packages/coding-agent/src/core/tools/write.ts";
 
-export function toolDefinitions(cwd) {
+export function toolDefinitions(cwd, onBashExit) {
 	return [
 		createReadToolDefinition(cwd),
 		createWriteToolDefinition(cwd),
@@ -16,13 +16,14 @@ export function toolDefinitions(cwd) {
 			exposeSessionEnvironment: false,
 			operations: {
 				exec: (command, directory, { onData }) => new Promise((resolve, reject) => {
-					// Keep descendants in the worker's process group. The host owns its deadline.
+					// Start bash in the worker's group; the host owns the deadline and teardown.
 					const child = spawn("/bin/bash", ["--noprofile", "--norc", "-c", command], {
 						cwd: directory, env: process.env, stdio: ["ignore", "pipe", "pipe"],
 					});
 					child.stdout.on("data", onData);
 					child.stderr.on("data", onData);
 					child.once("error", reject);
+					if (onBashExit) child.once("exit", onBashExit);
 					child.once("close", (exitCode) => resolve({ exitCode }));
 				}),
 			},

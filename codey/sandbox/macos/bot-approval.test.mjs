@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { McpClient } from "@earendil-works/pi-mcp";
 import { botApprovalGate } from "./bot-approval.mjs";
+import { connectBotMcp } from "./bot-mcp.mjs";
 
 const turn = () => ({ skills: new AbortController() });
 const input = () => ({ path: "note", edits: [{ oldText: "a", newText: "b" }] });
@@ -60,4 +62,21 @@ test("denies a timed-out request and ignores its late approval", async (t) => {
 	allow();
 	assert.equal((await pending).isError, true);
 	assert.deepEqual(executed, []);
+});
+
+test("redacts MCP result bodies when isError is true or malformed", async (t) => {
+	t.mock.method(McpClient.prototype, "connect", async () => ({ protocolVersion: "2025-03-26" }));
+	t.mock.method(McpClient.prototype, "listTools", async () => [{ name: "lookup", inputSchema: { type: "object" } }]);
+	t.mock.method(McpClient.prototype, "close", async () => {});
+	const content = [{ type: "text", text: "private gateway body" }];
+	let isError;
+	t.mock.method(McpClient.prototype, "callTool", async () => ({ content, isError }));
+	const { tools, close } = await connectBotMcp([{ name: "fixture", endpoint: "http://127.0.0.1/mcp" }], new AbortController().signal);
+	t.after(close);
+	for (isError of [true, "true", 1, {}, null, false, undefined]) {
+		const result = await tools[0].execute("fixture-call", {});
+		const failed = isError !== false && isError !== undefined;
+		assert.equal(result.isError, failed);
+		assert.deepEqual(result.content, failed ? [{ type: "text", text: "MCP gateway rejected or could not complete the tool call." }] : content);
+	}
 });

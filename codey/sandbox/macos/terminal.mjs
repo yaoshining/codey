@@ -17,14 +17,14 @@ import { askUserTool } from "../../extensions/ask-user.mjs";
 import { taskListLines, taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { runSandboxAcp } from "./acp.mjs";
 import { parseBotGateway } from "./bot-mcp.mjs";
-import { manageSkillTrust, readAllowedSkills } from "./acp-skills.mjs";
+import { isInSkillWritableRoot, manageSkillTrust, readAllowedSkills } from "./acp-skills.mjs";
 import { hostModel } from "./host-model.mjs";
 import { httpsReadTool } from "./https-read.mjs";
 import { projectDomains } from "./project-domains.mjs";
 import { nativePlanSession, parseNativePlan } from "./plan.mjs";
 import { runTerminalPlan } from "./terminal-plan.mjs";
 import { finalizedQuestionText, sandboxQuestionExtensions, terminalQuestion } from "./questions.mjs";
-import { contains, openSeatbelt, SeatbeltUnavailableError, validateWorkspaceRoots } from "./seatbelt.mjs";
+import { openSeatbelt, SeatbeltUnavailableError, validateWorkspaceRoots } from "./seatbelt.mjs";
 import { nativeAutoVersion, runSandboxRpc } from "./rpc.mjs";
 import { parseSandboxReview, reviewScope, streamReview } from "./review.mjs";
 import { toolDefinitions } from "./tools.mjs";
@@ -218,8 +218,7 @@ async function launch() {
 	if (boundWorkspace && !lstatSync(boundWorkspace).isDirectory()) throw new Error("The workspace must be a directory.");
 	const skillsPath = values["allowed-skills-file"];
 	const skillsManifest = strictWritable && skillsPath !== undefined ? realpathSync(skillsPath) : undefined;
-	if (skillsManifest && contains(boundWorkspace, skillsManifest)) throw new Error("The private allowed-skills file must be outside the workspace.");
-	const allowedSkills = strictBot ? readAllowedSkills(skillsPath, strictWritable) : undefined;
+	let scratchRoot;
 	let hostDir;
 	let runtime;
 	let input;
@@ -237,7 +236,7 @@ async function launch() {
 			workspace = boundWorkspace ?? nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
 			if (!lstatSync(workspace).isDirectory()) throw new Error("The workspace must be a directory.");
 			initial = await openSeatbelt(workspace, home, signal, {
-				permissionCeiling, strictReadOnly: strictBot && !strictWritable, strictWritable, skillsManifest,
+				permissionCeiling, strictReadOnly: strictBot && !strictWritable, strictWritable, skillsManifest, scratchRoot,
 				planInspection: (!rpc && !acp) || (acp && values["acp-plan"]) || (nativeAutoPlan && !values["no-tools"]),
 			});
 		}
@@ -309,8 +308,16 @@ async function launch() {
 			} : initial, manager, currentModel, extras, presentQuestion, undefined, undefined, planHandoff, skillGuidance, approveTool) };
 	}
 	try {
-		if (acp) return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, strictWritable, gatewayOrigin,
-			planEnabled: values["acp-plan"] === true });
+		if (acp) {
+			if (strictWritable) scratchRoot = mkdtempSync("/private/tmp/codey-sandbox-worker-");
+			const writableRoots = strictWritable ? [boundWorkspace, scratchRoot] : undefined;
+			if (skillsManifest && isInSkillWritableRoot(skillsManifest, writableRoots)) {
+				throw new Error("The private allowed-skills file must be outside writable roots.");
+			}
+			const allowedSkills = strictBot ? readAllowedSkills(skillsManifest ?? skillsPath, writableRoots) : undefined;
+			return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, strictWritable, gatewayOrigin,
+				planEnabled: values["acp-plan"] === true });
+		}
 		let prepared;
 		try {
 			prepared = await prepare(false, startup.signal);
@@ -369,6 +376,7 @@ async function launch() {
 			await runtime?.settleCredentialWrites();
 		} finally {
 			try { initial?.close(); } finally {
+				if (scratchRoot) rmSync(scratchRoot, { recursive: true, force: true });
 				if (hostDir) rmSync(hostDir, { recursive: true, force: true });
 			}
 		}

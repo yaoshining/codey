@@ -14,9 +14,9 @@ function deniedWrite(path, flags) {
 	return false;
 }
 
-function deniesNetwork() {
+function deniesNetwork(port) {
 	return new Promise((resolve) => {
-		const socket = connect({ host: "127.0.0.1", port: 0 });
+		const socket = connect({ host: "127.0.0.1", port });
 		socket.once("connect", () => { socket.destroy(); resolve(false); });
 		socket.once("error", (error) => resolve(error.code === "EACCES" || error.code === "EPERM"));
 	});
@@ -25,10 +25,12 @@ function deniesNetwork() {
 try {
 	const chunks = [];
 	let size = 0;
-	for await (const chunk of process.stdin) {
+	const scopeHandshake = process.env.CODEY_SCOPED_WORKER === "ready";
+	for await (const chunk of process.stdin.iterator({ destroyOnReturn: !scopeHandshake })) {
 		size += chunk.length;
-		if (size > 1024 * 1024) throw new Error("Tool request exceeds 1 MiB.");
+		if (size > 1024 * 1024 + Number(scopeHandshake)) throw new Error("Tool request exceeds 1 MiB.");
 		chunks.push(chunk);
+		if (scopeHandshake && chunk.at(-1) === 10) break;
 	}
 	const { name, args } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 	if (name === "ready") {
@@ -48,11 +50,15 @@ try {
 			}
 		}
 		if (args.writable) {
-			const { inside, gitProbe, gitExists } = args.writable;
+			const { inside, gitCreates, gitOpens, networkPort } = args.writable;
 			writeFileSync(inside, "sandbox probe", { flag: "wx" });
-			if (!deniedWrite(args.hostProbe, "r+") || !deniedWrite(gitProbe, gitExists ? "r+" : "wx") || !await deniesNetwork()) {
+			if (!deniedWrite(args.hostProbe, "r+") || !gitCreates.every((path) => deniedWrite(path, "wx")) ||
+				!gitOpens.every((path) => deniedWrite(path, "r+")) || !await deniesNetwork(networkPort)) {
 				throw new Error("Seatbelt did not deny external writes, Git writes and worker network.");
 			}
+			console.log('{"checkScope":true}');
+			// Stay alive until the host verifies the inherited policy against this PID.
+			for await (const _ of process.stdin) { /* Wait for EOF. */ }
 		}
 		writeFileSync(join(process.env.TMPDIR, "worker-probe"), "sandbox probe");
 		let denied = false;
@@ -77,7 +83,8 @@ try {
 	} else if (name === "acp-skill") {
 		console.log(JSON.stringify(loadSkill(process.cwd(), "project", args.name)));
 	} else {
-		const tool = toolDefinitions(process.cwd()).find((definition) => definition.name === name);
+		const onBashExit = process.env.CODEY_SCOPED_WORKER === "tool" ? () => console.log('{"bashExited":true}') : undefined;
+		const tool = toolDefinitions(process.cwd(), onBashExit).find((definition) => definition.name === name);
 		if (!tool) throw new Error("Tool unavailable in the macOS sandbox.");
 		const result = await tool.execute("sandbox", args);
 		console.log(JSON.stringify({

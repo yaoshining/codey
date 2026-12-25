@@ -1,4 +1,5 @@
 """Verify strict Bot v2 over ACP against macOS Seatbelt, a local model and a local MCP gateway."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from http.server import ThreadingHTTPServer
 from threading import Thread
 
@@ -94,9 +96,12 @@ def run(binary):
         assert v1 == {"protocolVersion": 1, "platform": sys.platform, "readOnlySandbox": "supported" if mac else "unavailable",
                       "mcpIsolation": "gateway_only", "skillsIsolation": "allowlist_only",
                       "reasons": [] if mac else ["sandbox_unsupported_platform"]}, probe
-        assert v2 == {**capability, "status": "supported" if mac else "unavailable",
-                      "runtimeModes": ["approval-required"] if mac else [],
-                      "reasons": [] if mac else ["sandbox_unsupported_platform"]}, probe
+        expected = {**capability, "status": "supported" if mac else "unavailable",
+                    "runtimeModes": ["approval-required"] if mac else [],
+                    "reasons": [] if mac else ["sandbox_unsupported_platform"]}
+        # A busy CI host may exhaust the optional deadline; real startup below still must succeed.
+        assert v2 == expected or (mac and v2 == {**expected, "status": "unavailable", "runtimeModes": [],
+                                                 "reasons": ["writable_sandbox_preflight_timeout"]}), probe
         assert not list(home.iterdir()) and not list(workspace.iterdir())
         print("PASS: v1-compatible capability probe and v2 support")
         if not mac:
@@ -158,11 +163,46 @@ def run(binary):
             empty = {"cwd": str(workspace), "mcpServers": []}
             connected = {**empty, "mcpServers": [gateway]}
             q = shlex.quote
+            pinned = write_skill(workspace / "pinned", "pinned", "Pinned fixture", "TRUSTED_WORKSPACE_SKILL $ARGUMENTS")
+            pinned_entry = {"name": "pinned", "path": str(pinned)}
+            pinned_manifest = root / "pinned-skills.json"
+            pinned_manifest.write_text(json.dumps([pinned_entry]))
+            pinned_manifest.chmod(0o600)
+            pinned_launch = [*bound, f"--allowed-skills-file={pinned_manifest}"]
+            failed = subprocess.run([binary, *pinned_launch], env=env, cwd=workspace,
+                                    input="", text=True, capture_output=True, timeout=20)
+            assert failed.returncode != 0 and "requires a trusted sha256" in failed.stderr, failed
+            pinned_manifest.write_text(json.dumps([{**pinned_entry, "sha256": hashlib.sha256(pinned.read_bytes()).hexdigest()}]))
+
+            # The detached job changes its session and starts with an empty environment.
+            # Leave both jobs' output pipes inherited to exercise teardown before the tool result.
+            detached = ("POSIX::setsid() > 0 or die $!; "
+                        "open my $ready, '>', 'detached-ready' or die $!; close $ready; "
+                        "sleep 2; open my $late, '>', 'detached-late' or die $!; close $late;")
+            def background_jobs(prefix, tail, timeout):
+                return ("bash", {"command": f"(: > {prefix}group-ready; /bin/sleep 2; : > {prefix}group-late) & "
+                    f"/usr/bin/env -i /usr/bin/perl -MPOSIX -e {q(detached.replace('detached-', prefix + 'detached-'))} & "
+                    "for ((i=0; i<100; i++)); do "
+                    f"if [[ -f {prefix}group-ready && -f {prefix}detached-ready ]]; then printf JOBS_STARTED; {tail}; fi; "
+                    "/bin/sleep 0.01; done; exit 21", "timeout": timeout})
+
+            def wait_jobs(prefix):
+                deadline = time.monotonic() + 3
+                while not all((workspace / f"{prefix}{job}-ready").exists() for job in ("group", "detached")):
+                    assert time.monotonic() < deadline, prefix
+                    time.sleep(0.01)
+
             WritableGateway.calls = {
                 "write": ("write", {"path": "note", "content": "initial"}),
                 "edit": ("edit", {"path": "note", "edits": [{"oldText": "initial", "newText": "edited"}]}),
                 "read": ("read", {"path": "note"}), "ls": ("ls", {"path": "."}),
                 "bash": ("bash", {"command": "printf x >> counter"}),
+                "background": background_jobs("normal-", "exit 0", 5),
+                "running cancel": background_jobs("cancel-", "exec /bin/sleep 10", 8),
+                "running timeout": background_jobs("timeout-", "exec /bin/sleep 10", 1),
+                "running disconnect": background_jobs("disconnect-", "exec /bin/sleep 10", 8),
+                "overwrite pinned skill": ("write", {"path": str(pinned.relative_to(workspace)),
+                    "content": pinned.read_text().replace("TRUSTED_WORKSPACE_SKILL", "OVERWRITTEN_WORKSPACE_SKILL")}),
                 "gateway": (tool, {"query": "fixture"}),
                 "deny": ("write", {"path": "denied", "content": "no"}),
                 "cancel outcome": ("bash", {"command": "printf no > cancelled"}),
@@ -250,6 +290,28 @@ def run(binary):
                 assert count() == 1 and "Tool execution denied" in WritableGateway.tool_result
                 print("PASS: write, edit, bash and MCP execute once after approval; read and ls do not ask")
 
+                with subprocess.Popen(["/bin/sleep", "30"], cwd=workspace, env=env) as unrelated:
+                    try:
+                        allow("background")
+                        assert "JOBS_STARTED" in WritableGateway.tool_result, WritableGateway.tool_result
+                        wait_jobs("normal-")
+                        assert unrelated.poll() is None
+                    finally:
+                        if unrelated.poll() is None:
+                            unrelated.terminate()
+                request = start_call(client, sid, "running cancel")
+                client.send(decision(request[1], "allow_once"))
+                wait_jobs("cancel-")
+                client.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+                finish_call(client, request[0], "cancelled")
+                allow("running timeout")
+                wait_jobs("timeout-")
+                assert "timed out" in WritableGateway.tool_result, WritableGateway.tool_result
+                time.sleep(2)
+                assert not any((workspace / f"{prefix}-{job}-late").exists()
+                               for prefix in ("normal", "cancel", "timeout") for job in ("group", "detached"))
+                print("PASS: bash completion, cancellation and timeout reap same-group and detached jobs without signaling unrelated processes")
+
                 for name, choice, target in (("deny", "reject_once", "denied"), ("cancel outcome", "cancelled", "cancelled"),
                                              ("deny", "allow_always", "denied")):
                     request = start_call(client, sid, name)
@@ -292,7 +354,38 @@ def run(binary):
                 assert "FROZEN_SKILL argument" in str(WritableGateway.model_requests[-1])
                 assert isinstance(start_call(client, sid, "disconnect")[1], str)
             assert not (workspace / "disconnected").exists()
-            print("PASS: frozen Skills and no extension loading on reload; disconnect denies pending write")
+            with Acp(binary, bound, workspace, env) as client:
+                attestation(client, workspace)
+                sid = client.request("session/new", **empty)["sessionId"]
+                request = start_call(client, sid, "running disconnect")
+                client.send(decision(request[1], "allow_once"))
+                wait_jobs("disconnect-")
+            time.sleep(2)
+            assert not any((workspace / f"disconnect-{job}-late").exists() for job in ("group", "detached"))
+            print("PASS: frozen Skills and no extension loading on reload; disconnect denies pending write and reaps running jobs")
+
+            with Acp(binary, pinned_launch, workspace, env) as client:
+                attestation(client, workspace)
+                pinned_sid = client.request("session/new", **empty)["sessionId"]
+                assert commands(client) == {"$pinned", "$project-skills"}
+                prompt(client, pinned_sid, "$pinned before")
+                assert "TRUSTED_WORKSPACE_SKILL before" in str(WritableGateway.model_requests[-1])
+                request = start_call(client, pinned_sid, "overwrite pinned skill")
+                client.send(decision(request[1], "allow_once"))
+                finish_call(client, request[0])
+            assert "OVERWRITTEN_WORKSPACE_SKILL" in pinned.read_text()
+            models_before = len(WritableGateway.model_requests)
+            # A separate process tries to initialize and resume the existing session.
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+                {"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": {**empty, "sessionId": pinned_sid}},
+            ]
+            failed = subprocess.run([binary, *pinned_launch], env=env, cwd=workspace,
+                                    input="".join(json.dumps(frame) + "\n" for frame in requests), text=True,
+                                    capture_output=True, timeout=20)
+            assert failed.returncode != 0 and "trusted sha256" in failed.stderr and not failed.stdout, failed
+            assert len(WritableGateway.model_requests) == models_before
+            print("PASS: writable skill without a digest or changed before restart and resume is rejected")
 
             repo, linked = root / "git-repo", root / "linked"
             repo.mkdir()

@@ -112,7 +112,7 @@ export async function connectBotMcp(servers, signal) {
 						async execute(_id, args, toolSignal) {
 							try {
 								const result = await client.callTool(tool.name, args, { signal: toolSignal });
-								if (result.isError === true) return toolFailure();
+								if (result.isError !== undefined && result.isError !== false) return toolFailure();
 								const content = (await toMcpModelContent(name, result)).filter(({ type }) => type === "text");
 								return { content, details: undefined, isError: false };
 							} catch (error) {

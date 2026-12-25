@@ -135,6 +135,30 @@ jobs:
           npm run test:scripts
           npm run test --if-present "${args[@]}"
 
+  strict-bot-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Restore pinned model metadata
+        run: node codey/hydrate-model-data.mjs
+
+      - name: Test strict Bot on macOS Seatbelt
+        run: |
+          node --import ./packages/coding-agent/src/experimental/source-resolver.ts --test codey/sandbox/macos/bot-approval.test.mjs
+          python3 -u codey/sandbox/macos/strict-bot.integration.py codey/bin/codey
+          python3 -u codey/sandbox/macos/strict-bot-writable.integration.py codey/bin/codey
+
   mcp-conformance:
     runs-on: ubuntu-latest
     steps:

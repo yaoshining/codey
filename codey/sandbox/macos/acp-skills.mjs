@@ -1,6 +1,6 @@
 // Fixed discovery roots. Project calls run in the existing Seatbelt worker.
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, opendirSync, openSync, readSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, opendirSync, openSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseFrontmatter } from "../../../packages/coding-agent/src/utils/frontmatter.ts";
 
@@ -94,7 +94,7 @@ function readSkill(path, uid, name, full, external = false, expectedHash) {
 			if (!headerLength || (readBody && (size !== stat.size || size > maxSkill))) return;
 			const after = lstatSync(path);
 			if (!fileAllowed(after, uid, external) || after.dev !== stat.dev || after.ino !== stat.ino || realpathSync(path) !== path) return;
-			const sha256 = external ? createHash("sha256").update(buffer.subarray(0, size)).digest("hex") : undefined;
+			const sha256 = external || expectedHash ? createHash("sha256").update(buffer.subarray(0, size)).digest("hex") : undefined;
 			if (expectedHash && sha256 !== expectedHash) return;
 			const { frontmatter } = parseFrontmatter(decoder.decode(buffer.subarray(0, headerLength)));
 			if (frontmatter.name !== name || typeof frontmatter.description !== "string" || frontmatter["user-invocable"] === false) return;
@@ -108,10 +108,21 @@ function readSkill(path, uid, name, full, external = false, expectedHash) {
 	} catch { /* Invalid or concurrently changed skills are unavailable. */ }
 }
 
-export function readAllowedSkills(path, privateManifest = false) {
+// Darwin realpath can preserve caller casing on case-insensitive volumes.
+export function isInSkillWritableRoot(path, roots) {
+	const directories = roots.map((root) => statSync(root));
+	for (let current = path; ; current = dirname(current)) {
+		const stat = statSync(current);
+		if (directories.some((root) => root.dev === stat.dev && root.ino === stat.ino)) return true;
+		if (current === dirname(current)) return false;
+	}
+}
+
+export function readAllowedSkills(path, writableRoots) {
+	const privateManifest = writableRoots !== undefined;
 	const skills = new Map();
 	if (path === undefined) return skills;
-	const fail = () => new Error("Invalid --allowed-skills-file: expected a bounded JSON array of unique {name, path} entries pointing to valid skills.");
+	const fail = (reason = "expected a bounded JSON array of unique skill entries.") => new Error(`Invalid --allowed-skills-file: ${reason}`);
 	const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (privateManifest ? constants.O_NOFOLLOW : 0));
 	let entries;
 	try {
@@ -125,11 +136,16 @@ export function readAllowedSkills(path, privateManifest = false) {
 	} finally { closeSync(fd); }
 	if (!Array.isArray(entries) || entries.length > maxCatalog) throw fail();
 	for (const entry of entries) {
-		if (!entry || Array.isArray(entry) || typeof entry !== "object" || Object.keys(entry).length !== 2 ||
-			!validName(entry.name) || skills.has(entry.name) || typeof entry.path !== "string" || !entry.path) throw fail();
+		if (!entry || Array.isArray(entry) || typeof entry !== "object" ||
+			!Object.keys(entry).every((key) => key === "name" || key === "path" || (privateManifest && key === "sha256")) ||
+			!validName(entry.name) || skills.has(entry.name) || typeof entry.path !== "string" || !entry.path ||
+			(entry.sha256 !== undefined && (typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256)))) throw fail();
 		const selectedPath = realpathSync(resolve(dirname(resolve(path)), entry.path));
-		const skill = readSkill(selectedPath, process.getuid(), entry.name, true);
-		if (!skill) throw fail();
+		if (writableRoots && isInSkillWritableRoot(selectedPath, writableRoots) && !entry.sha256) {
+			throw fail("a skill inside a writable root requires a trusted sha256 digest.");
+		}
+		const skill = readSkill(selectedPath, process.getuid(), entry.name, true, false, entry.sha256);
+		if (!skill) throw fail(entry.sha256 ? "skill could not be loaded with its trusted sha256 digest." : "skill could not be loaded.");
 		skills.set(entry.name, privateManifest ? Object.freeze(skill) : skill);
 	}
 	return skills;
