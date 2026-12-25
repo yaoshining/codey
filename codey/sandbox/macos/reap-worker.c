@@ -41,24 +41,22 @@ static int stop_and_reap(pid_t pid, const struct proc_bsdinfo *before, audit_tok
 	// another process can still send SIGCONT or SIGKILL while we inspect the PID.
 	int result = proc_signal_with_audittoken(token, SIGSTOP);
 	if (result != 0) return result == ESRCH;
-	int reaped = 0;
 	for (int wait = 0; wait < 20; ++wait) {
 		struct proc_bsdinfo stopped, after;
 		if (!inspect(pid, &stopped) || !same_start(before, &stopped)) break;
 		if (stopped.pbi_status == SSTOP) {
-			if (tagged(pid, marker, control) && inspect(pid, &after) && same_start(before, &after) && after.pbi_status == SSTOP) {
+			int matches = tagged(pid, marker, control);
+			if (!inspect(pid, &after) || !same_start(before, &after) || after.pbi_status != SSTOP) break;
+			if (matches) {
 				result = proc_signal_with_audittoken(token, SIGKILL);
-				if (result == 0 || result == ESRCH) return 1;
+				return result == 0 || result == ESRCH;
 			}
-			break;
+			// A stale token cannot resume a replacement process either.
+			return before->pbi_status != SSTOP && proc_signal_with_audittoken(token, SIGCONT) == ESRCH;
 		}
 		usleep(1000);
 	}
-	if (before->pbi_status != SSTOP) {
-		// A stale token cannot resume a replacement process either.
-		reaped = proc_signal_with_audittoken(token, SIGCONT) == ESRCH;
-	}
-	return reaped;
+	return 0;
 }
 
 int main(int argc, char **argv) {
