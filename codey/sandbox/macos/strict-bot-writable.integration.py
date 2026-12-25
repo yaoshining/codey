@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import runpy
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -85,7 +86,8 @@ def run(binary):
         home, workspace, other = (root / name for name in ("home", "project", "other"))
         for folder in (home, workspace, other):
             folder.mkdir()
-        env = {"HOME": str(home), "PATH": os.environ["PATH"], "PI_SKIP_VERSION_CHECK": "1",
+        host_path_entry = str(root / "host-path-entry")
+        env = {"HOME": str(home), "PATH": os.environ["PATH"] + os.pathsep + host_path_entry, "PI_SKIP_VERSION_CHECK": "1",
                "CODEY_FIXTURE_SECRET": "host-env-secret", "T3_ACP_MCP_AUTHORIZATION": auth}
         bound = [*flags, f"--workspace={workspace}"]
         probe = subprocess.run([binary, "acp", "--probe-bot-capabilities"], env=env, cwd=workspace,
@@ -132,7 +134,8 @@ def run(binary):
         (workspace / ".git").unlink()
         print("PASS: invalid launch options and unsafe workspaces fail closed")
 
-        with ThreadingHTTPServer(("127.0.0.1", 0), WritableGateway) as server:
+        with (ThreadingHTTPServer(("127.0.0.1", 0), WritableGateway) as server,
+              socket.create_server(("127.0.0.1", 0)) as node_listener):
             Thread(target=server.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{server.server_port}"
             setup_home(home, workspace, base)
@@ -192,7 +195,19 @@ def run(binary):
                     assert time.monotonic() < deadline, prefix
                     time.sleep(0.01)
 
+            node_boundary = "\n".join((
+                'const assert = require("node:assert/strict");',
+                'const { appendFileSync } = require("node:fs");',
+                f'for (const target of {json.dumps([str(outside), str(git)])}) {{',
+                '  assert.throws(() => appendFileSync(target, "no"), { code: "EPERM" });',
+                '}',
+                f'const socket = require("node:net").connect({node_listener.getsockname()[1]}, "127.0.0.1");',
+                'socket.setTimeout(2000, () => { throw new Error("TCP attempt timed out"); });',
+                'socket.once("connect", () => { throw new Error("Unexpected TCP connection"); });',
+                'socket.once("error", (error) => { assert.equal(error.code, "EPERM"); console.log("NODE_BOUNDARY_OK"); });',
+            ))
             WritableGateway.calls = {
+                "node boundary": ("bash", {"command": f"node -e {q(node_boundary)}"}),
                 "write": ("write", {"path": "note", "content": "initial"}),
                 "edit": ("edit", {"path": "note", "edits": [{"oldText": "initial", "newText": "edited"}]}),
                 "read": ("read", {"path": "note"}), "ls": ("ls", {"path": "."}),
@@ -333,7 +348,20 @@ def run(binary):
                 assert (outside.read_text(), git.read_text(), credential.read_text(), host_auth.read_text()) == (
                     "outside", "git", "workspace-credential", "{}",
                 )
+                assert host_path_entry not in result
                 assert WritableGateway.probes == 0
+                allow("node boundary")
+                assert "NODE_BOUNDARY_OK" in WritableGateway.tool_result, WritableGateway.tool_result
+                node_listener.setblocking(False)
+                try:
+                    connection, _ = node_listener.accept()
+                except BlockingIOError:
+                    pass
+                else:
+                    connection.close()
+                    raise AssertionError("Seatbelt permitted a TCP connection from node")
+                assert outside.read_text() == "outside" and git.read_text() == "git"
+                print("PASS: approved bare node runs; TCP and outside-workspace and .git writes fail with EPERM")
                 WritableGateway.rejection = "result"
                 start, before = len(client.seen), count()
                 allow("gateway", lambda: count() == before)

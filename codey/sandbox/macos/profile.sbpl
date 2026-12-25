@@ -25,6 +25,11 @@
   (path-ancestors (param "SCRATCH"))
   (path-ancestors (param "INSTALL"))
   (path-ancestors (param "NODE"))
+  ; Search the fixed PATH directories without granting execution of arbitrary tools.
+  (subpath "/usr/sbin")
+  (subpath "/sbin")
+  (subpath "/opt/homebrew/bin")
+  (subpath "/usr/local/bin")
   (literal "/")
   (literal "/System/Volumes")
   (literal "/System/Volumes/Data")

@@ -38,12 +38,13 @@ async function probeWritable(platform) {
 			child.once("exit", (code) => resolve(code === 0 ? [] : ["writable_sandbox_preflight_failed"]));
 		});
 		let timer;
+		// Leave time for launch and JSON output within Y3 Code's 3s outer probe budget.
 		const deadline = new Promise((resolve) => {
 			timer = setTimeout(() => {
 				child.unref();
 				child.kill("SIGTERM");
 				resolve(["writable_sandbox_preflight_timeout"]);
-			}, 900).unref();
+			}, 2000).unref();
 		});
 		try { reasons = await Promise.race([result, deadline]); }
 		finally { clearTimeout(timer); }

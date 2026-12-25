@@ -166,7 +166,9 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		} : {}),
 	};
 	const env = {
-		HOME: join(scratch, "home"), TMPDIR: scratch, PATH: "/usr/bin:/bin", LANG: "C", TERM: "dumb",
+		HOME: join(scratch, "home"), TMPDIR: scratch, LANG: "C", TERM: "dumb",
+		PATH: [...new Set(["/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname(node), dirname(process.execPath),
+			"/opt/homebrew/bin", "/usr/local/bin"])].join(":"),
 		// Shared OpenSSL builds can otherwise open a host config during Node startup.
 		// Pass an empty config to the worker and its children, without changing the host.
 		OPENSSL_CONF: "/dev/null",

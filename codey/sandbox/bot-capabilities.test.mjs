@@ -19,7 +19,7 @@ export async function openSeatbelt(_workspace, _home, _signal, options) {
 	return { close() {
 		if (!options.strictWritable) return;
 		writeFileSync(${JSON.stringify(cleanupStarted)}, "");
-		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3500);
 	} };
 }
 `);
@@ -29,7 +29,7 @@ export async function openSeatbelt(_workspace, _home, _signal, options) {
 		assert.ifError(result.error);
 		assert.equal(result.status, 0, result.stderr);
 		assert.ok(existsSync(cleanupStarted), "the writable cleanup must actually run");
-		assert.ok(elapsed < 1200, `probe took ${Math.round(elapsed)}ms`);
+		assert.ok(elapsed >= 1800 && elapsed < 2750, `probe took ${Math.round(elapsed)}ms`);
 		const { strictWritable, ...v1 } = JSON.parse(result.stdout);
 		assert.deepEqual(v1, {
 			protocolVersion: 1, platform: "darwin", readOnlySandbox: "supported", reasons: [],
