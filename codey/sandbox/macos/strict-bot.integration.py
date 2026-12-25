@@ -22,6 +22,8 @@ class GatewayAndModel(PermissionsModel):
     model_requests = []
     gateway_requests = []
     rejection = None
+    reject_initialize = False
+    oversized_list = False
 
     def do_POST(self):
         if self.path == "/v1/chat/completions":
@@ -45,14 +47,24 @@ class GatewayAndModel(PermissionsModel):
             self.send_response(202)
             self.end_headers()
             return
+        if self.reject_initialize and method in {"initialize", "server/discover"}:
+            self.send_error(400 if method == "initialize" else 503, auth)
+            return
         data = {"jsonrpc": "2.0", "id": request["id"]}
         if method == "initialize":
             data["result"] = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
                               "serverInfo": {"name": "fixture", "version": "1"}}
         elif method == "tools/list":
-            data["result"] = {"tools": [{"name": "lookup", "description": "Lookup fixture",
-                                        "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}},
-                                                        "required": ["query"]}}]}
+            if self.oversized_list:
+                cursor = request.get("params", {}).get("cursor")
+                assert cursor in {None, "second"}, cursor
+                indexes = range(128) if cursor is None else range(128, 257)
+                data["result"] = {"tools": [{"name": f"tool_{i}", "inputSchema": {"type": "object"}}
+                                            for i in indexes], "nextCursor": "second" if cursor is None else "third"}
+            else:
+                data["result"] = {"tools": [{"name": "lookup", "description": "Lookup fixture",
+                                            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}},
+                                                            "required": ["query"]}}]}
         elif method == "tools/call":
             assert request["params"]["name"] == "lookup"
             assert request["params"]["arguments"] == {"query": "fixture"}
@@ -61,6 +73,10 @@ class GatewayAndModel(PermissionsModel):
                 return
             if self.rejection == "rpc":
                 data["error"] = {"code": -32001, "message": auth}
+            elif self.rejection == "result":
+                data["result"] = {"isError": True, "content": [
+                    {"type": "text", "text": f"Authorization: {auth}; Mcp-Session-Id: private-gateway-session"},
+                ]}
             else:
                 data["result"] = {"content": [{"type": "text", "text": "GATEWAY_OK"}]}
         else:
@@ -158,6 +174,7 @@ def run(binary):
                 "gateway": (tool, {"query": "fixture"}),
                 "revoked http": (tool, {"query": "fixture"}),
                 "revoked rpc": (tool, {"query": "fixture"}),
+                "revoked result": (tool, {"query": "fixture"}),
             }
             gateway = {"name": "gateway", "type": "http", "url": base + "/gateway",
                        "headers": [{"name": "Authorization", "value": auth}]}
@@ -198,6 +215,19 @@ def run(binary):
                 client.request("session/new", cwd=str(workspace), mcpServers=[{**gateway, "url": base + "/redirect"}],
                                succeeds=False)
                 assert {row[0] for row in handler.gateway_requests} == {"/redirect"}
+                handler.reject_initialize = True
+                start = len(handler.gateway_requests)
+                error = client.request("session/new", **connected, succeeds=False)
+                assert "HTTP 400" in error["message"] and auth not in str(error), error
+                assert [row[1] for row in handler.gateway_requests[start:]] == ["initialize", "server/discover"]
+                handler.reject_initialize = False
+                handler.oversized_list = True
+                start = len(handler.gateway_requests)
+                client.request("session/new", **connected, succeeds=False)
+                assert [row[2] for row in handler.gateway_requests[start:] if row[1] == "tools/list"] == [
+                    None, {"cursor": "second"},
+                ]
+                handler.oversized_list = False
                 fresh = client.request("session/new", **empty)
                 sid = fresh["sessionId"]
                 assert commands(client) == {"$project-skills"}
@@ -233,11 +263,19 @@ def run(binary):
                 assert note.read_text() == "WORKSPACE_READ_OK"
                 prompt(client, sid, "gateway")
                 assert "GATEWAY_OK" in handler.tool_result
-                for revocation, label, expected in [(403, "http", "HTTP 403"), ("rpc", "rpc", "JSON-RPC -32001")]:
+                for revocation, label, expected in [
+                    (403, "http", "HTTP 403"),
+                    ("rpc", "rpc", "JSON-RPC -32001"),
+                    ("result", "result", "MCP gateway rejected or could not complete the tool call."),
+                ]:
                     handler.rejection = revocation
                     count = sum(row[1] == "tools/call" for row in handler.gateway_requests)
                     start = len(client.seen)
+                    model_start = len(handler.model_requests)
                     prompt(client, sid, "revoked " + label)
+                    for frames in (client.seen[start:], handler.model_requests[model_start:]):
+                        assert "strict-fixture-credential" not in str(frames)
+                        assert "private-gateway-session" not in str(frames)
                     assert expected in handler.tool_result, handler.tool_result
                     updates = [frame.get("params", {}).get("update", {}) for frame in client.seen[start:]]
                     assert any(update.get("status") == "failed" and expected in str(update.get("content"))

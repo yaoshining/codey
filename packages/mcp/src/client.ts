@@ -489,11 +489,12 @@ export class McpClient {
 	}
 
 	/**
-	 * Every tool, following `nextCursor` through all pages. On the stateless revision over HTTP, tools
-	 * whose `x-mcp-header` annotations are invalid are left out and reported through `onError`.
+	 * Every tool, following `nextCursor` through all pages. `maxTools` bounds the total before filtering.
+	 * On the stateless revision over HTTP, tools whose `x-mcp-header` annotations are invalid are left
+	 * out and reported through `onError`.
 	 */
-	async listTools(options: McpRequestOptions = {}): Promise<Tool[]> {
-		const tools = (await this.listAll("tools/list", "tools", isTool, options)) as unknown as Tool[];
+	async listTools({ maxTools, ...options }: McpRequestOptions & { maxTools?: number } = {}): Promise<Tool[]> {
+		const tools = (await this.listAll("tools/list", "tools", isTool, options, maxTools)) as unknown as Tool[];
 		if (!this.stateless || !this.transport?.sendsHeaders) return tools;
 		const kept: Tool[] = [];
 		const headers = new Map<string, ToolHeaderBinding[]>();
@@ -572,12 +573,14 @@ export class McpClient {
 		key: string,
 		isItem: (item: Record<string, unknown>) => boolean,
 		options: McpRequestOptions,
+		maxItems = Infinity,
 	): Promise<Record<string, unknown>[]> {
 		const items: Record<string, unknown>[] = [];
 		const cursors = new Set<string>();
 		let cursor: string | undefined;
 		for (let pageNumber = 0; pageNumber < MAX_LIST_PAGES; pageNumber++) {
 			const page = await this.listPage(method, key, isItem, cursor, options);
+			if (items.length + page.items.length > maxItems) throw new Error(`MCP ${method} exceeded ${maxItems} items`);
 			items.push(...page.items);
 			if (page.nextCursor === undefined) return items;
 			if (cursors.has(page.nextCursor))

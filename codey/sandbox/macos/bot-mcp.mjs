@@ -1,6 +1,6 @@
 // Connect only transports explicitly supplied by the strict ACP client. They live on the host.
 import {
-	createMcpToolName, isMcpInputSchemaDeclarable, McpClient, McpError, McpHttpError,
+	createMcpToolName, isMcpInputSchemaDeclarable, McpClient, McpError, McpHttpError, McpInitializeRejectedError,
 	normalizeMcpInputSchema, STATELESS_PROTOCOL_VERSION, StreamableHttpTransport, toMcpModelContent,
 } from "@earendil-works/pi-mcp";
 import { codeyVersion } from "../../version.mjs";
@@ -9,6 +9,8 @@ const reservedHeaders = new Set([
 	"accept", "connection", "content-length", "content-type", "host", "last-event-id",
 	"mcp-protocol-version", "mcp-session-id", "proxy-authorization", "transfer-encoding", "upgrade",
 ]);
+const maxTools = 256;
+const timeoutMs = 10_000;
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 export function validateBotMcp(entries) {
@@ -42,40 +44,50 @@ export function validateBotMcp(entries) {
 
 function status(error) {
 	// The gateway can echo credentials in its error body or JSON-RPC message.
+	if (error instanceof McpInitializeRejectedError) {
+		return status(error.rejection) || status(error.discoverError);
+	}
 	if (error instanceof McpHttpError) return ` (HTTP ${error.status})`;
 	if (error instanceof McpError) return ` (JSON-RPC ${error.code})`;
 	return "";
 }
 
+function toolFailure(error) {
+	return { details: undefined, isError: true, content: [{
+		type: "text", text: `MCP gateway rejected or could not complete the tool call${status(error)}.`,
+	}] };
+}
+
 export async function connectBotMcp(servers, signal) {
+	let discoverySignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
 	const clients = [];
 	const tools = [];
 	const names = new Set();
 	const close = async () => { await Promise.allSettled(clients.map((client) => client.close())); };
 	try {
 		for (const { name, endpoint, headers } of servers) {
-			signal.throwIfAborted();
-			const client = new McpClient({ name: "Codey", version: codeyVersion, requestTimeoutMs: 10_000 });
+			const client = new McpClient({ name: "Codey", version: codeyVersion, requestTimeoutMs: timeoutMs });
 			clients.push(client);
 			try {
+				discoverySignal.throwIfAborted();
 				const transport = new StreamableHttpTransport({
 					url: endpoint, headers, openGetStream: false, maxMessageBytes: 1024 * 1024,
 					reconnect: { maxRetries: 0 },
 					fetch(url, init) {
 						if (new URL(url).href !== endpoint) throw new Error("MCP request left the explicit endpoint.");
 						const deadline = init.method === "DELETE" ? init.signal :
-							AbortSignal.any([signal, init.signal, AbortSignal.timeout(10_000)]);
+							AbortSignal.any([discoverySignal ?? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), init.signal]);
 						return fetch(url, { ...init, redirect: "error", credentials: "omit", signal: deadline });
 					},
 				});
 				const initialized = await client.connect(transport);
 				// The stateless client can automatically reissue tools/call on a header mismatch.
 				if (initialized.protocolVersion === STATELESS_PROTOCOL_VERSION) throw new Error("MCP initialize is required.");
-				const listed = await client.listTools({ signal });
+				const listed = await client.listTools({ signal: discoverySignal, maxTools: maxTools - tools.length });
 				for (const tool of listed) {
 					const exposedName = createMcpToolName(name, tool.name, (candidate) => names.has(candidate));
-					if (names.has(exposedName) || !isMcpInputSchemaDeclarable(tool.inputSchema) || tools.length >= 256) {
-						throw new Error("Gateway tool names or schemas are unsupported, or the tool limit was exceeded.");
+					if (names.has(exposedName) || !isMcpInputSchemaDeclarable(tool.inputSchema)) {
+						throw new Error("Gateway tool names or schemas are unsupported.");
 					}
 					names.add(exposedName);
 					tools.push({
@@ -84,12 +96,11 @@ export async function connectBotMcp(servers, signal) {
 						async execute(_id, args, toolSignal) {
 							try {
 								const result = await client.callTool(tool.name, args, { signal: toolSignal });
+								if (result.isError === true) return toolFailure();
 								const content = (await toMcpModelContent(name, result)).filter(({ type }) => type === "text");
-								return { content, details: undefined, isError: result.isError === true };
+								return { content, details: undefined, isError: false };
 							} catch (error) {
-								return { details: undefined, isError: true, content: [{
-									type: "text", text: `MCP gateway rejected or could not complete the tool call${status(error)}.`,
-								}] };
+								return toolFailure(error);
 							}
 						},
 					});
@@ -98,6 +109,7 @@ export async function connectBotMcp(servers, signal) {
 				throw new Error(`Could not initialize or list tools for MCP gateway ${name}${status(error)}.`);
 			}
 		}
+		discoverySignal = undefined;
 		return { tools, close };
 	} catch (error) {
 		await close();

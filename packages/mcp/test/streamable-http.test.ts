@@ -242,6 +242,28 @@ describe("StreamableHttpTransport", () => {
 		expect(requests.some((entry) => entry.method === "DELETE")).toBe(true);
 	});
 
+	it("aborts a session tool POST before response headers arrive", async () => {
+		const received = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		const { url } = await startServer(async (request, response, requests) => {
+			if (request.method !== "POST") return protocolHandler(request, response, requests);
+			const message = JSON.parse(await readBody(request)) as Record<string, unknown>;
+			if (message.method !== "tools/call") return protocolHandler(request, response, requests, message);
+			response.once("close", closed.resolve);
+			received.resolve();
+		});
+		const client = new McpClient({ name: "http-test", version: "1.0.0" });
+		await client.connect(new StreamableHttpTransport({ url }));
+
+		const controller = new AbortController();
+		const waiting = client.callTool("wait", {}, { signal: controller.signal });
+		await received.promise;
+		controller.abort();
+		await expect(waiting).rejects.toThrow("MCP request aborted");
+		await closed.promise;
+		await client.close();
+	});
+
 	it("classifies authentication failures", async () => {
 		const { url } = await startServer(async (request, response) => {
 			await readBody(request);
