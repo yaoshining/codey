@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const platform = `${process.platform}-${process.arch}`;
 const platforms = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "win32-x64"];
 const marker = ".codey-release.json";
+const reaperPath = "codey/sandbox/macos/reap-worker.release";
 // Avoid GNU tar interpreting Windows drive-letter archive paths as remote hosts.
 const tar = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 const within = (base, path) => {
@@ -61,6 +62,12 @@ function verify(base, expectedVersion, expectedRevision) {
     throw new Error("Release metadata does not match the requested version, revision or platform.");
   }
   if (process.platform !== "win32" && data.windowsLinks.length) throw new Error("Unexpected Windows links.");
+  if (process.platform === "darwin") {
+    const helper = join(base, reaperPath), stat = lstatSync(helper);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > 1024 * 1024 || !(stat.mode & 0o100) ||
+        !/^[a-f0-9]{64}$/.test(data.reaperSha256 ?? "") ||
+        createHash("sha256").update(readFileSync(helper)).digest("hex") !== data.reaperSha256) throw new Error("Missing or invalid bundled macOS process cleanup helper.");
+  } else if (data.reaperSha256 !== undefined || existsSync(join(base, reaperPath))) throw new Error("Unexpected macOS process cleanup helper.");
   for (const link of data.windowsLinks) {
     const path = safePath(base, link.path), target = safePath(base, link.target);
     if (!link.path.split("/").includes("node_modules") || !within(base, realpathSync(dirname(path))) ||
@@ -92,10 +99,20 @@ function build(out) {
     if (process.platform === "win32") run(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", "npm.cmd", ...npmArgs], payload);
     else run("npm", npmArgs, payload);
     run(process.execPath, ["codey/hydrate-model-data.mjs"], payload);
+    // Compile the architecture-specific cleanup helper exactly once in native CI.
+    // This removes a cold Xcode compiler invocation from every strict Bot startup.
+    let reaperSha256;
+    if (process.platform === "darwin") {
+      const helper = join(payload, reaperPath);
+      execFileSync("/usr/bin/cc", ["-O2", "-Wall", "-Wextra", "-Werror",
+        join(payload, "codey/sandbox/macos/reap-worker.c"), "-o", helper],
+        { cwd: payload, stdio: "inherit", timeout: 60000 });
+      reaperSha256 = createHash("sha256").update(readFileSync(helper)).digest("hex");
+    }
     run(process.execPath, ["codey/smoke.mjs"], payload);
     const windowsLinks = inspectLinks(realpathSync(payload));
     writeFileSync(join(payload, ".codey-source-revision"), `${revision}\n`);
-    writeFileSync(join(payload, marker), JSON.stringify({ format: "codey-release-v1", version: codeyVersion, revision, platform, windowsLinks }, null, 2) + "\n");
+    writeFileSync(join(payload, marker), JSON.stringify({ format: "codey-release-v1", version: codeyVersion, revision, platform, windowsLinks, ...(reaperSha256 ? { reaperSha256 } : {}) }, null, 2) + "\n");
     mkdirSync(out, { recursive: true });
     const archive = join(out, `codey-${codeyVersion}-${platform}.tar.gz`);
     run(tar, ["-czf", archive, "-C", payload, "."], root);

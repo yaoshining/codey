@@ -12,7 +12,7 @@ First published Codey release. Based on Pi 1.11.0.
 - Native task lists, structured questions, planning, review, Git worktrees, and workspace trust controls.
 - MCP configuration, OAuth, provider model discovery and Y3 cross-provider integration.
 - macOS strict Bot ACP: read-only (v1), supervised write (v2), and v3 permission selections for supervised, auto-accept edits, automatic offline commands, and full access within the authorized Bot workspace. Gateway-only MCP, Skills allowlists, explicit permission ceilings, cancellation and revocation remain enforced.
-- Platform-specific CI-built release archives for macOS arm64/x64, Linux arm64/x64 and Windows x64, with locked production dependencies and pinned model metadata. Release installation no longer fetches Git source or runs npm install.
+- Platform-specific CI-built release archives for macOS arm64/x64, Linux arm64/x64 and Windows x64, with locked production dependencies and pinned model metadata. Release installation no longer fetches Git source or runs npm install. macOS packages include a native process cleanup helper, avoiding compiler startup during strict Bot sessions.
 - SHA-256 manifest, version-pinned release installers, relocated archive and installed CLI smoke checks before publication.
 
 ### Improved
