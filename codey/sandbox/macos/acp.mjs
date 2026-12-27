@@ -10,8 +10,8 @@ import { taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.mjs";
 import { codeyVersion } from "../../version.mjs";
-import { strictBotCapability, strictWritableCapability } from "../bot-capabilities.mjs";
-import { botApprovalGate } from "./bot-approval.mjs";
+import { strictBotCapability, strictWritableCapability, strictPermissionCapability, strictPermissionModes } from "../bot-capabilities.mjs";
+import { botApprovalGate, needsBotApproval } from "./bot-approval.mjs";
 import { discoverSkills, loadSkill, projectSkillsCommand } from "./acp-skills.mjs";
 import { connectBotMcp, validateBotMcp } from "./bot-mcp.mjs";
 import { readFrames } from "./jsonl.mjs";
@@ -191,7 +191,7 @@ function skillSelection(request, parts, isT3) {
 }
 
 export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, planEnabled = false,
-	strictWritable = false, gatewayOrigin,
+	strictWritable = false, gatewayOrigin, strictProtocol = 2, botRuntimeMode = supervised,
 	input = process.stdin, stdout = process.stdout }) {
 	const startup = new AbortController();
 	let initialized = false;
@@ -212,10 +212,14 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		(strictBot && (permissionCeiling !== (strictWritable ? "workspace-write" : "read-only") || planEnabled))) {
 		throw new Error("Invalid strict Bot launch.");
 	}
+	const extendedPermissions = strictWritable && strictProtocol === 3;
+	if (extendedPermissions && !strictPermissionModes.includes(botRuntimeMode)) throw new Error("Invalid strict Bot permission ceiling.");
+	const launchMode = extendedPermissions ? botRuntimeMode : supervised;
 	const approvalGate = strictWritable ? botApprovalGate(write,
-		() => closing || !active || !turn || turn.cancelled ? undefined : { sessionId: active.id, workspace, turn }, maxFrame) : undefined;
+		() => closing || !active || !turn || turn.cancelled ? undefined : { sessionId: active.id, workspace, turn, mode: active.permission.mode }, maxFrame) : undefined;
 	const listSkills = () => strictBot ? [...allowedSkills.values()] : userSkills;
-	const permittedModes = permissionCeiling === "workspace-write" && !strictWritable ? [supervised, autoAccept] : [supervised];
+	const permittedModes = extendedPermissions ? strictPermissionModes.slice(0, strictPermissionModes.indexOf(launchMode) + 1) :
+		permissionCeiling === "workspace-write" && !strictWritable ? [supervised, autoAccept] : [supervised];
 	const permissionState = () => active.permission ? { _meta: { [permissionCapability]: { mode: active.permission.mode } } } : {};
 
 	function disconnect() {
@@ -379,8 +383,10 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				if (error instanceof SandboxRpcResumeError) throw new RequestError(error.message);
 				throw new RequestError("The saved Codey ACP session could not be opened safely.");
 			}
-			// Permission selections are connection-local. A reload always starts supervised.
-			const permission = permissionCeiling === undefined ? undefined : { mode: supervised };
+			// Never restore a saved escalation. A negotiated strict v3 launch uses the host's explicit ceiling.
+			const permission = permissionCeiling === undefined ? undefined : {
+				mode: extendedPermissions && sameSession ? active.permission.mode : launchMode,
+			};
 			const plan = file.planCapable ? nativePlanSession(file.manager) : undefined;
 			const { session } = await createSession(file.manager, id === undefined ? model : undefined, permission,
 				formSupported ? presentQuestion : undefined, plan ? () => turn?.planHandoff : undefined,
@@ -624,7 +630,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				update(id, { sessionUpdate: "tool_call", toolCallId: event.toolCallId,
 					title: event.toolName, kind: ({ bash: "execute", edit: "edit", write: "edit", read: "read", ls: "search" })[event.toolName] ?? "other",
 					status: strictWritable && (["edit", "write", "bash"].includes(event.toolName) ||
-						event.toolName.startsWith("mcp__")) ? "pending" : "in_progress" });
+						event.toolName.startsWith("mcp__")) && needsBotApproval(active.permission.mode, event.toolName) ? "pending" : "in_progress" });
 			} else if (event.type === "tool_execution_end") {
 				const gatewayError = strictBot && event.isError && event.toolName.startsWith("mcp__");
 				update(id, { sessionUpdate: "tool_call_update", toolCallId: event.toolCallId,
@@ -735,7 +741,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 					...(permissionCeiling === undefined ? {} : { _meta: {
 						[permissionCapability]: { modes: permittedModes },
 						...(strictBot ? { y3BotStrict: strictWritable ? {
-							...strictWritableCapability, workspace, runtimeMode: supervised,
+							...(extendedPermissions ? strictPermissionCapability : strictWritableCapability), workspace, runtimeMode: launchMode,
 						} : strictBotCapability } : {}),
 					} }),
 				},
@@ -764,8 +770,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				if (permissionCeiling === undefined) throw methodNotFound();
 				checkedSession(params);
 				if (active.plan?.active) throw new RequestError("Permission mode cannot change while Plan is active.");
-				if (params.mode === "auto") throw new RequestError("Auto is unavailable. Codey has no automatic approval reviewer in this mode.");
-				if (params.mode === "full-access") throw new RequestError("Full access is unavailable in Codey ACP.");
+				if (!extendedPermissions && params.mode === "auto") throw new RequestError("Auto is unavailable. Codey has no automatic approval reviewer in this mode.");
+				if (!extendedPermissions && params.mode === "full-access") throw new RequestError("Full access is unavailable in Codey ACP.");
 				if (!permittedModes.includes(params.mode)) throw new RequestError("Permission mode is unknown or exceeds the launch ceiling.");
 				active.permission.mode = params.mode;
 				return { mode: active.permission.mode };

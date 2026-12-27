@@ -130,3 +130,24 @@ Each `edit`, `write`, `bash`, and MCP tool call sends its actual input in ACP `s
 Optionally add `--bot-mcp-gateway=https://gateway.example`. This must be an origin with no credentials, path, query, or fragment. Only HTTP MCP servers on that exact origin at `/mcp` or `/mcp/up/<name>` are accepted; redirects are not followed. Without a gateway, send `mcpServers: []`. Pass `--allowed-skills-file=<path>` to allow explicit Skills. Use a private regular file (mode 0600) outside the workspace. For a Skill inside a writable root, include a trusted `sha256` (64 lowercase hexadecimal characters) alongside `name` and `path`. Codey verifies any supplied digest and refuses to start if the bytes do not match. The selected definitions are frozen at launch; writing a new Skill or extension in the workspace does not load it. Strict writable mode uses the macOS Command Line Tools (or Xcode) to build its process cleanup helper.
 
 After `npm ci --ignore-scripts` and `node codey/hydrate-model-data.mjs`, run the real Seatbelt integration with `python3 codey/sandbox/macos/strict-bot.integration.py codey/bin/codey` for v1 and `python3 codey/sandbox/macos/strict-bot-writable.integration.py codey/bin/codey` for v2. Both the model and the MCP gateway in the tests are local mocks.
+
+
+## Strict Bot ACP v3 (permission modes)
+
+The probe additionally reports `strictPermissions` with protocol 3 and `permissionSemantics: "workspace_bound"`. Existing v1 and v2 attestations do not change. A v3-aware host checks `status: "supported"`, chooses one advertised mode, and passes it as the explicit launch ceiling:
+
+```sh
+codey acp --strict-bot --strict-bot-protocol=3 --sandbox=workspace-write \
+  --bot-runtime-mode=auto --workspace=/absolute/canonical/project
+```
+
+| Mode | File edits | Offline bash | Authorized MCP |
+| --- | --- | --- | --- |
+| `approval-required` | Ask | Ask | Ask |
+| `auto-accept-edits` | Auto | Ask | Ask |
+| `auto` | Auto | Auto | Ask |
+| `full-access` | Auto | Auto | Auto |
+
+The host must verify protocol 3, the canonical workspace, `approval: "bounded_permission_modes"`, `permissionSemantics: "workspace_bound"`, and the requested `runtimeMode` before sending a prompt. The ACP permission mode extension advertises only the modes up to the launch ceiling; `setMode` cannot elevate above it. A new or reopened session uses the explicit host launch policy, not approvals serialized in old history. Reloading the current session preserves its current lowered mode. V3 shares the v2 host-owned session directory, with fresh MCP authorization on each load.
+
+All four modes retain the exact v2 Seatbelt workspace scope, Git/credential protection, offline worker, fixed Skills and gateway-only MCP allowlist. `auto` is deterministic for sandbox-local operations, not an AI approval reviewer. `full-access` means no per-call prompts **within the authorized Bot scope**, not an unrestricted host shell. The v1 read-only mode remains separate. Do not use a non-strict ACP fallback when the capability or attestation is missing.

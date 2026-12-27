@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { McpClient } from "@earendil-works/pi-mcp";
-import { botApprovalGate } from "./bot-approval.mjs";
+import { botApprovalGate, needsBotApproval } from "./bot-approval.mjs";
 import { connectBotMcp } from "./bot-mcp.mjs";
 
 const turn = () => ({ skills: new AbortController() });
@@ -79,4 +79,34 @@ test("redacts MCP result bodies when isError is true or malformed", async (t) =>
 		assert.equal(result.isError, failed);
 		assert.deepEqual(result.content, failed ? [{ type: "text", text: "MCP gateway rejected or could not complete the tool call." }] : content);
 	}
+});
+
+
+test("strict mode policy separates edits, offline commands and gateway tools", () => {
+	const tools = ["edit", "write", "bash", "mcp__fixture__lookup"];
+	for (const [mode, approvals] of [
+		["approval-required", [true, true, true, true]],
+		["auto-accept-edits", [false, false, true, true]],
+		["auto", [false, false, false, true]],
+		["full-access", [false, false, false, false]],
+		["unknown", [true, true, true, true]],
+	]) assert.deepEqual(tools.map((tool) => needsBotApproval(mode, tool)), approvals);
+});
+
+test("automatic execution still freezes input and rejects duplicates or cancelled turns", async () => {
+	let active = { sessionId: "session", turn: turn(), workspace: "/workspace", mode: "auto" };
+	const sent = [], executed = [];
+	const gate = botApprovalGate((message) => sent.push(message), () => active, 256 * 1024);
+	const tool = { name: "bash", execute(id, args, signal) {
+		assert.ok(Object.isFrozen(args));
+		assert.equal(signal.aborted, false);
+		executed.push(id);
+		return { isError: false };
+	} };
+	assert.equal((await gate.execute(tool, "one", { command: "true" })).isError, false);
+	assert.equal((await gate.execute(tool, "one", { command: "false" })).isError, true);
+	active.turn.skills.abort();
+	assert.equal((await gate.execute(tool, "two", { command: "true" })).isError, true);
+	assert.deepEqual(executed, ["one"]);
+	assert.deepEqual(sent, []);
 });

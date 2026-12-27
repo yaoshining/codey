@@ -120,3 +120,24 @@ codey acp --strict-bot --strict-bot-protocol=2 --sandbox=workspace-write \
 确认 `initialize` 的 `agentCapabilities._meta.y3BotStrict` 声明 v2 和选定的规范工作区路径。`write`、`edit`、`bash` 和每次 MCP 工具调用都需单次授权；拒绝、取消、断线或超时均不会执行待授权调用。授权不扩大 Seatbelt 权限：worker 无法联网，仍不得写入工作区外部或修改 Git 元数据及受保护的凭据文件。v1 与 v2 的会话不能混用。
 
 如需 MCP，添加 `--bot-mcp-gateway=https://gateway.example`，仅传网关源地址；`mcpServers` 只接受同源的 `/mcp` 或 `/mcp/up/<name>`。v2 的 `--allowed-skills-file` 必须为工作区外的私有文件（权限 0600）；启动后不会重新读取。
+
+
+### Strict Bot ACP v3：完整权限档位
+
+支持 v3 的客户端读取探测结果中的 `strictPermissions`，检查 `protocolVersion: 3`、`status: "supported"` 和 `permissionSemantics: "workspace_bound"`，然后从 `runtimeModes` 选择权限上限：
+
+```bash
+codey acp --strict-bot --strict-bot-protocol=3 --sandbox=workspace-write \
+  --bot-runtime-mode=auto --workspace=/absolute/project
+```
+
+| 权限模式 | 写入和编辑 | 离线 Bash | 已授权 MCP |
+| --- | --- | --- | --- |
+| `approval-required` | 单次审批 | 单次审批 | 单次审批 |
+| `auto-accept-edits` | 自动 | 单次审批 | 单次审批 |
+| `auto` | 自动 | 自动 | 单次审批 |
+| `full-access` | 自动 | 自动 | 自动 |
+
+只读仍走 v1；原 v2 的探测、启动和审批行为保持不变。v3 与 v2 复用工作区会话存储，但每次连接都重新绑定 MCP 授权。客户端必须核验初始化返回的协议、规范工作区和 `runtimeMode`，以及 `approval: "bounded_permission_modes"`。权限选择只能在显式启动上限之内；当前会话降低档位后重新加载不会恢复较高档位。
+
+所有 v3 档位保留同一 Seatbelt、MCP 和 Skills 隔离。这里的全权限是已授权 Bot 范围内免逐项审批，并不解除宿主隔离；自动模式采用确定性的工作区规则，不冒充 AI 审批模型。未经授权的工具不能通过模式切换获得访问权。

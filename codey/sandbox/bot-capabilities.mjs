@@ -13,6 +13,12 @@ export const strictWritableCapability = {
 	approval: "acp_request_permission_once", approvalTools: ["edit", "write", "bash", "mcp"], workerNetwork: "deny",
 };
 
+export const strictPermissionModes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
+export const strictPermissionCapability = {
+	...strictWritableCapability, protocolVersion: 3, approval: "bounded_permission_modes",
+	permissionSemantics: "workspace_bound",
+};
+
 export async function runWritablePreflight(signal) {
 	const root = mkdtempSync("/private/tmp/codey-bot-write-probe-");
 	try {
@@ -85,5 +91,9 @@ async function probeReadOnly(platform) {
 export async function probeBotCapabilities() {
 	const platform = process.platform;
 	const [strictWritable, reasons] = await Promise.all([probeWritable(platform), probeReadOnly(platform)]);
-	return { ...isolation, platform, readOnlySandbox: reasons.length ? "unavailable" : "supported", reasons, strictWritable };
+	const strictPermissions = {
+		...strictPermissionCapability, status: strictWritable.status,
+		runtimeModes: strictWritable.status === "supported" ? strictPermissionModes : [], reasons: strictWritable.reasons,
+	};
+	return { ...isolation, platform, readOnlySandbox: reasons.length ? "unavailable" : "supported", reasons, strictWritable, strictPermissions };
 }

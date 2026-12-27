@@ -16,6 +16,7 @@ import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.
 import { askUserTool } from "../../extensions/ask-user.mjs";
 import { taskListLines, taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
 import { runSandboxAcp } from "./acp.mjs";
+import { strictPermissionModes } from "../bot-capabilities.mjs";
 import { parseBotGateway } from "./bot-mcp.mjs";
 import { isInSkillWritableRoot, manageSkillTrust, readAllowedSkills } from "./acp-skills.mjs";
 import { hostModel } from "./host-model.mjs";
@@ -124,11 +125,14 @@ async function launch() {
 		},
 	});
 	const strictBot = values["strict-bot"] === true;
-	const strictWritable = values["strict-bot-protocol"] === "2";
+	const strictProtocol = values["strict-bot-protocol"];
+	const strictWritable = strictProtocol === "2" || strictProtocol === "3";
+	const botRuntimeMode = values["bot-runtime-mode"];
 	if (strictWritable) {
-		if (!acp || !strictBot || values.sandbox !== "workspace-write" || values["bot-runtime-mode"] !== "approval-required" ||
+		const supported = strictProtocol === "2" ? ["approval-required"] : strictPermissionModes;
+		if (!acp || !strictBot || values.sandbox !== "workspace-write" || !supported.includes(botRuntimeMode) ||
 			!values.workspace || values["acp-permissions"]) {
-			throw new Error("Strict Bot protocol 2 requires codey acp --strict-bot --sandbox=workspace-write --bot-runtime-mode=approval-required --workspace=<directory>.");
+			throw new Error("Strict Bot writable protocol requires codey acp --strict-bot --sandbox=workspace-write --bot-runtime-mode=<supported mode> --workspace=<directory>.");
 		}
 	} else {
 		if (["strict-bot-protocol", "bot-runtime-mode", "bot-mcp-gateway"].some((key) => values[key] !== undefined)) {
@@ -143,7 +147,7 @@ async function launch() {
 	const gatewayOrigin = strictWritable ? (values["bot-mcp-gateway"] === undefined ? null :
 		parseBotGateway(values["bot-mcp-gateway"])) : undefined;
 	if (acp) {
-		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only --strict-bot [--allowed-skills-file=<path>]\n       codey acp --strict-bot --strict-bot-protocol=2 --sandbox=workspace-write --bot-runtime-mode=approval-required --workspace=<directory> [--allowed-skills-file=<path>] [--bot-mcp-gateway=<origin>]\n       codey acp --probe-bot-capabilities\n       codey acp skills --help";
+		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only --strict-bot [--allowed-skills-file=<path>]\n       codey acp --strict-bot --strict-bot-protocol=2 --sandbox=workspace-write --bot-runtime-mode=approval-required --workspace=<directory> [--allowed-skills-file=<path>] [--bot-mcp-gateway=<origin>]\n       codey acp --strict-bot --strict-bot-protocol=3 --sandbox=workspace-write --bot-runtime-mode=<approval-required|auto-accept-edits|auto|full-access> --workspace=<directory> [--allowed-skills-file=<path>] [--bot-mcp-gateway=<origin>]\n       codey acp --probe-bot-capabilities\n       codey acp skills --help";
 		if (values.help) return console.log(acpHelp);
 		if (!["workspace-write", "read-only"].includes(values.sandbox)) throw new Error(acpHelp);
 		if (Object.keys(values).some((key) => !["sandbox", "acp-permissions", "acp-plan", "workspace", "provider", "model", "strict-bot", "allowed-skills-file", "strict-bot-protocol", "bot-runtime-mode", "bot-mcp-gateway"].includes(key))) {
@@ -316,7 +320,7 @@ async function launch() {
 			}
 			const allowedSkills = strictBot ? readAllowedSkills(skillsManifest ?? skillsPath, writableRoots) : undefined;
 			return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, strictWritable, gatewayOrigin,
-				planEnabled: values["acp-plan"] === true });
+				strictProtocol: strictProtocol === "3" ? 3 : 2, botRuntimeMode, planEnabled: values["acp-plan"] === true });
 		}
 		let prepared;
 		try {
