@@ -35,18 +35,67 @@ The Codey launcher passes branding directly to the host. Pi runtime markers (`AI
 
 ## Install a published release
 
-Use the platform-specific [GitHub Release](https://github.com/yaoshining/codey/releases) bundle. It contains locked production dependencies and verified model metadata; installing requires Node.js 22.19+ but no source checkout, npm downloads, or global Pi changes. Download the exact version's installer and run it:
+Use the [latest GitHub Release](https://github.com/yaoshining/codey/releases/latest). Codey 0.1.0 packages support macOS arm64/x64, Linux arm64/x64 and native Windows x64, with locked production dependencies and verified model metadata. Installation requires Node.js 22.19+ for the native architecture and standard archive/checksum tools; it does not download Git source, run npm install, require sudo, or modify a global Pi installation.
+
+### macOS and Linux
+
+With curl:
 
 ```bash
-curl -fsSL https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh -o /tmp/install-codey.sh
-bash /tmp/install-codey.sh 0.1.0
-export PATH="$HOME/.local/bin:$PATH"
-codey --version
+curl -fL --retry 3 https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh -o install-codey.sh && bash install-codey.sh 0.1.0
 ```
 
-On Windows x64, download `Install-Codey.ps1` from the same release and run `./Install-Codey.ps1 0.1.0` in PowerShell. The installers select the host architecture, verify `SHA256SUMS`, and smoke-test before updating the existing launchers. Earlier revisions remain available for rollback. A missing platform or checksum fails closed; no fallback to downloading source.
+With wget:
 
-Codey versions and release notes are tracked independently in [CHANGELOG.md](CHANGELOG.md); pushing a matching `codey-vMAJOR.MINOR.PATCH` tag from main runs the native package matrix, then publishes only after all package/install tests pass. The inherited Pi publishing workflows are not used.
+```bash
+wget -O install-codey.sh https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh && bash install-codey.sh 0.1.0
+```
+
+The Unix release script itself uses curl for the manifest and runtime archive; wget is an alternative for fetching the installer. No Git or npm is required to install a released bundle. To use the current shell:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+codey --version
+codey --pi-version
+codey acp --probe-bot-capabilities
+```
+
+### Native Windows x64
+
+Use PowerShell with native x64 Node.js 22.19+:
+
+```powershell
+Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/Install-Codey.ps1 -OutFile Install-Codey.ps1
+.\Install-Codey.ps1 0.1.0
+codey --version
+codey --pi-version
+```
+
+### Upgrade, rollback and stable links
+
+The installers select the host architecture, verify `SHA256SUMS`, and smoke-test before switching the managed launchers. Release bundles are stored separately from source checkouts under `~/.local/share/codey/release-<commit>` (Unix) or `%LOCALAPPDATA%\Codey\release-<commit>` (Windows). Earlier releases and source revisions remain intact for rollback; user configuration and sessions are preserved. A missing platform or checksum fails closed; there is no source download fallback.
+
+To upgrade or roll back, download the installer for the desired release tag and supply its exact Codey version. Codey's version is independent of Pi; Pi's inherited `update` is not a Codey release updater.
+
+Use these stable links on websites:
+
+- [Latest release](https://github.com/yaoshining/codey/releases/latest)
+- [Latest Unix installer](https://github.com/yaoshining/codey/releases/latest/download/install-release.sh)
+- [Latest Windows installer](https://github.com/yaoshining/codey/releases/latest/download/Install-Codey.ps1)
+
+The 0.1.0 scripts require an explicit version argument. For a version-independent website command, resolve the official latest release link to a validated `codey-vMAJOR.MINOR.PATCH` tag and use that tag for both the installer URL and version argument. The [latest release API](https://api.github.com/repos/yaoshining/codey/releases/latest) also provides the tag and assets, subject to GitHub API rate limits. Do not create or move a Git tag named `latest`. For example, this Unix command resolves the version once and uses the same pinned release for both downloads, so it remains valid after new releases:
+
+```bash
+VERSION="$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/yaoshining/codey/releases/latest | node -e 'const u=new URL(require("node:fs").readFileSync(0,"utf8")); const m=/^[/]yaoshining[/]codey[/]releases[/]tag[/]codey-v([0-9]+[.][0-9]+[.][0-9]+)$/.exec(u.pathname); if (u.origin!=="https://github.com" || !m) process.exit(1); console.log(m[1])')" &&
+curl -fL --retry 3 "https://github.com/yaoshining/codey/releases/download/codey-v$VERSION/install-release.sh" -o install-codey.sh &&
+bash install-codey.sh "$VERSION"
+```
+
+Codey versions and release notes are tracked in [CHANGELOG.md](CHANGELOG.md). A matching `codey-vMAJOR.MINOR.PATCH` tag from main triggers the native package matrix and publishes only after package and installation tests pass.
+
+### What's new in 0.1.0
+
+The release adds independent Codey/Pi versions, published runtime archives, native macOS process cleanup, Y3 strict Bot ACP v3 permission modes, and the 128 KiB limit for pinned and expanded Bot Skills. See the [strict Bot ACP contracts](sandbox/macos/README.md) and [full changelog](CHANGELOG.md). Ordinary ACP and RPC remain compatible. macOS strict Bot isolation is not available on Windows or Linux, and Y3 must implement the matching protocol and skill limit to expose the new options.
 
 ## Install a reviewed commit
 
@@ -84,13 +133,13 @@ cd /path/to/project
 codey
 ```
 
-All Pi options remain available. Run `codey --help` for usage. `codey --version` and its compatibility alias `codey --codey-version` report the Codey version shown in the terminal. `codey --pi-version` reports the underlying Pi runtime version. Updating Codey means rerunning the installer with a new reviewed commit. Pi's inherited `update` command is not a Codey checkout updater. Prior checkouts remain available for rollback by rerunning the installer with their commit. The MCP OAuth identity remains compatible with Pi. `/bug` still reports to the upstream Pi project, and Pi runtime release notices refer to upstream releases.
+All Pi options remain available. Run `codey --help` for usage. `codey --version` and its compatibility alias `codey --codey-version` report the Codey version shown in the terminal. `codey --pi-version` reports the underlying Pi runtime version. For a published release, update using the exact version's release installer; source installations can also be updated using a new reviewed commit. Pi's inherited `update` command is not a Codey checkout updater. Prior checkouts remain available for rollback by rerunning the installer with their commit. The MCP OAuth identity remains compatible with Pi. `/bug` still reports to the upstream Pi project, and Pi runtime release notices refer to upstream releases.
 
 To uninstall, remove the `~/.local/bin/codey` and `~/.local/bin/codey-t3` symlinks and the Codey checkout directory, then remove the `# Codey CLI path` line and following export from the shell startup files. Pi's settings and any separately installed `pi` are unaffected.
 
 ## Install on Windows x64
 
-Use PowerShell with Git for Windows and Node.js **x64 22.19 or newer** on PATH. No administrator privileges, WSL, or Linux tooling are needed. Replace the placeholder with a reviewed 40-character commit:
+For the recommended prebuilt release, use [Native Windows x64](#native-windows-x64) above. For a reviewed source commit instead, use PowerShell with Git for Windows and Node.js **x64 22.19 or newer** on PATH. No administrator privileges, WSL, or Linux tooling are needed. Replace the placeholder with a reviewed 40-character commit:
 
 ```powershell
 $revision = 'FULL_COMMIT_SHA'

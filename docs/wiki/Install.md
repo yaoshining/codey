@@ -2,15 +2,49 @@
 
 [返回手册](README.md)
 
-## 安装或更新
+## 安装正式版本（推荐）
 
-需要 macOS 或 Linux、Git、curl、tar、npm，以及 Node.js 22.19 或更新版本。取维护者给出的已审查 40 位提交 SHA，把下面两处 `FULL_COMMIT_SHA` 替换成同一个值。安装写入当前用户目录，无需 sudo。
+从 [GitHub 最新正式发布](https://github.com/yaoshining/codey/releases/latest) 下载对应系统和架构的版本包。Codey 0.1.0 支持 macOS、Linux 的 arm64/x64，以及 Windows x64。先准备与系统架构一致的 Node.js 22.19 或更新版本。安装器验证 SHA-256 校验和并进行实际安装检查，无需 sudo、Git、下载源码或运行 npm install。
+
+### macOS / Linux
+
+使用 curl：
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/yaoshining/codey/FULL_COMMIT_SHA/codey/install.sh | bash -s -- FULL_COMMIT_SHA) && export PATH="$HOME/.local/bin:$PATH"
+curl -fL --retry 3 https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh -o install-codey.sh && bash install-codey.sh 0.1.0
 ```
 
-看到安装成功后，进入项目目录启动 `codey`。更新时用新的已审查 SHA 重跑同一条命令。想回到先前版本，用那个版本的 SHA 重跑。`codey update` 的继承行为不能更新 Codey 安装目录。安装器默认把源码放在 `~/.local/share/codey/<commit>`，把入口放到 `~/.local/bin`。 [安装器详情](../../codey/README.md#install-a-reviewed-commit)
+或使用 wget 下载脚本：
+
+```bash
+wget -O install-codey.sh https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh && bash install-codey.sh 0.1.0
+```
+
+当前 Unix 安装脚本内部仍使用 curl 下载校验清单和运行包，因此选择 wget 时也需要系统安装 curl。安装完成后执行：
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+codey --version
+codey --pi-version
+```
+
+### Windows x64
+
+在 PowerShell 中运行：
+
+```powershell
+Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/Install-Codey.ps1 -OutFile Install-Codey.ps1
+.\Install-Codey.ps1 0.1.0
+codey --version
+```
+
+如果当前终端尚未刷新 PATH，重新打开 PowerShell。正式版与源码安装使用不同的安装目录，保留原版本和配置。更新或回滚时下载相应正式版本的安装脚本并指定版本号。Codey 版本独立于 Pi；Pi 自带的 `update` 并不能更新 Codey 发行版。
+
+macOS 版支持严格 Bot ACP v1/v2/v3、五种权限选择、128 KiB Skill 白名单；Y3 客户端需对应适配。Linux 与 Windows 支持普通 Codey 会话，不支持 macOS Seatbelt 协议。[新版功能与发布说明](../../codey/CHANGELOG.md)
+
+## 从源码安装已审查提交（开发用途）
+
+需要 Git、curl、tar、npm，以及 Node.js 22.19 或更新版本。如果需要测试尚未正式发布的源码，请按 [已审查提交安装指南](../../codey/README.md#install-a-reviewed-commit) 使用完整 40 位 SHA。源码安装仍需下载 npm 依赖。
 
 ## 常用命令
 

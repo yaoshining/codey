@@ -8,13 +8,61 @@
 
 Codey is a fork of [Pi](https://github.com/earendil-works/pi) for working on code from the terminal. Start it in a project directory to explore files, make edits, run commands, and return to saved sessions.
 
-This repository is in early development. Its independent `codey` launcher runs this checkout's Pi CLI and defaults to `~/.codey/agent` for user settings and sessions. Root and authentication help display Codey; the internal runtime, interactive interface and OAuth identity remain Pi. Existing `pi` commands and project `.pi` directories retain their behavior. Existing user data is not automatically imported.
+Codey has its own CLI, settings and session directory (`~/.codey/agent`), while retaining Pi's extensible runtime. Your existing Pi installation and data remain separate; Codey does not automatically import them.
 
 **[Codey 中文使用手册](docs/wiki/README.md)** covers installation, providers, MCP, code review, worktrees, T3 and sandboxes.
 
 ## Install Codey
 
-On macOS or Linux, install a reviewed commit using the [Codey installer](codey/README.md). It requires Git, npm and Node.js 22.19 or newer, installs into your home directory without sudo, and adds `codey` to your shell's PATH. It does not install anything globally through npm. The upstream Pi installer does not install Codey.
+[Latest release](https://github.com/yaoshining/codey/releases/latest) · [Changelog](codey/CHANGELOG.md) · [All releases](https://github.com/yaoshining/codey/releases)
+
+The first versioned release, **Codey 0.1.0**, is built on Pi 1.11.0. Prebuilt bundles are available for macOS and Linux (arm64/x64) and native Windows x64. Install Node.js **22.19 or newer** for your platform first. The release installer verifies the archive's SHA-256 checksum and runs an installation check. It does not clone source, run npm install, require administrator privileges, or replace Pi.
+
+### macOS and Linux
+
+Install with curl:
+
+```bash
+curl -fL --retry 3 https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh -o install-codey.sh && bash install-codey.sh 0.1.0
+```
+
+Or download the installer with wget:
+
+```bash
+wget -O install-codey.sh https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh && bash install-codey.sh 0.1.0
+```
+
+The current Unix installer uses curl internally for the checksum manifest and runtime bundle, so curl is required even when wget downloads the script.
+
+### Windows x64 (PowerShell)
+
+```powershell
+Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/Install-Codey.ps1 -OutFile Install-Codey.ps1
+.\Install-Codey.ps1 0.1.0
+```
+
+Use native x64 Node.js, without WSL. Open a new terminal after installation if the PATH has not refreshed.
+
+### Verify and start
+
+```bash
+codey --version
+codey --pi-version
+codey
+```
+
+On macOS or Linux, run `export PATH="$HOME/.local/bin:$PATH"` if the current shell cannot find Codey. On first use, run `/login` to configure your model provider. See the [installation and upgrade guide](codey/README.md#install-a-published-release) for version pinning, rollback, and advanced source installations.
+
+## Highlights in 0.1.0
+
+- **Independent CLI:** separate Codey settings, sessions, provider configuration, credentials and project trust; `.codey/` project configuration takes precedence over the legacy `.pi/` layout. Compatible `codey-t3` entry for older Pi provider probes.
+- **Multiple models and integrations:** supported model discovery, custom providers, reasoning and service-tier selections, MCP connections and OAuth.
+- **Development workflows:** planning, structured questions, native task lists, code review, Git worktrees and persistent sessions.
+- **Y3 Code integration:** native Codey provider, RPC and ACP interfaces. On macOS, [strict Bot isolation](codey/sandbox/macos/README.md) supports read-only (v1), supervised workspace-write (v2), and v3 permission modes: approval-required, auto-accept-edits, auto and full-access. Full-access remains limited to the authorized Bot workspace and allowed tools, not unrestricted host access.
+- **Larger skills:** strict Bot Skills and expanded guidance up to 128 KiB, with hash pinning, allowlists and explicit validation errors.
+- **Versioned releases:** Codey and Pi versions are independent. Five tested CI bundles include locked production dependencies and, on macOS, a native process cleanup helper.
+
+Strict Bot Seatbelt capabilities are macOS-only; Linux and Windows support ordinary Codey sessions, and unsupported strict modes fail closed. A Y3 client must support the corresponding ACP v3 capability and 128 KiB Skill allowance to expose the new permissions and skills.
 
 ## Run from source
 
@@ -35,7 +83,7 @@ cd /path/to/project
 /path/to/codey/codey/bin/codey
 ```
 
-For native Windows x64, use the [PowerShell installer](codey/README.md#install-on-windows-x64). It runs the same Codey CLI without WSL or the macOS sandbox. Inside the interactive session, run `/login` to set up a supported provider, or follow the [provider setup guide](packages/coding-agent/docs/providers.md).
+For native Windows x64 source installation, see the [advanced PowerShell instructions](codey/README.md#install-on-windows-x64). Configure model access using the [provider setup guide](packages/coding-agent/docs/providers.md).
 
 ## Extend or automate it
 
