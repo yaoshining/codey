@@ -200,18 +200,24 @@ def run(binary):
 
             # The detached job changes its session and starts with an empty environment.
             # Leave both jobs' output pipes inherited to exercise teardown before the tool result.
+            # Slow native runners can spend over a second starting the worker
+            # before Bash or Perl gets a chance to create either ready marker.
+            # Give the timeout case a real startup window, while keeping the
+            # delayed-write canaries beyond the timeout and checking them after
+            # their entire delay. This still proves both jobs actually started.
+            late_delay = 10
             detached = ("POSIX::setsid() > 0 or die $!; "
                         "open my $ready, '>', 'detached-ready' or die $!; close $ready; "
-                        "sleep 2; open my $late, '>', 'detached-late' or die $!; close $late;")
+                        f"sleep {late_delay}; open my $late, '>', 'detached-late' or die $!; close $late;")
             def background_jobs(prefix, tail, timeout):
-                return ("bash", {"command": f"(: > {prefix}group-ready; /bin/sleep 2; : > {prefix}group-late) & "
+                return ("bash", {"command": f"(: > {prefix}group-ready; /bin/sleep {late_delay}; : > {prefix}group-late) & "
                     f"/usr/bin/env -i /usr/bin/perl -MPOSIX -e {q(detached.replace('detached-', prefix + 'detached-'))} & "
-                    "for ((i=0; i<100; i++)); do "
+                    "for ((i=0; i<300; i++)); do "
                     f"if [[ -f {prefix}group-ready && -f {prefix}detached-ready ]]; then printf JOBS_STARTED; {tail}; fi; "
                     "/bin/sleep 0.01; done; exit 21", "timeout": timeout})
 
             def wait_jobs(prefix):
-                deadline = time.monotonic() + 3
+                deadline = time.monotonic() + 8
                 while not all((workspace / f"{prefix}{job}-ready").exists() for job in ("group", "detached")):
                     assert time.monotonic() < deadline, prefix
                     time.sleep(0.01)
@@ -233,10 +239,10 @@ def run(binary):
                 "edit": ("edit", {"path": "note", "edits": [{"oldText": "initial", "newText": "edited"}]}),
                 "read": ("read", {"path": "note"}), "ls": ("ls", {"path": "."}),
                 "bash": ("bash", {"command": "printf x >> counter"}),
-                "background": background_jobs("normal-", "exit 0", 5),
-                "running cancel": background_jobs("cancel-", "exec /bin/sleep 10", 8),
-                "running timeout": background_jobs("timeout-", "exec /bin/sleep 10", 1),
-                "running disconnect": background_jobs("disconnect-", "exec /bin/sleep 10", 8),
+                "background": background_jobs("normal-", "exit 0", 10),
+                "running cancel": background_jobs("cancel-", "exec /bin/sleep 20", 15),
+                "running timeout": background_jobs("timeout-", "exec /bin/sleep 20", 6),
+                "running disconnect": background_jobs("disconnect-", "exec /bin/sleep 20", 15),
                 "overwrite pinned skill": ("write", {"path": str(pinned.relative_to(workspace)),
                     "content": pinned.read_text().replace("TRUSTED_WORKSPACE_SKILL", "OVERWRITTEN_WORKSPACE_SKILL")}),
                 "gateway": (tool, {"query": "fixture"}),
@@ -343,7 +349,7 @@ def run(binary):
                 allow("running timeout")
                 wait_jobs("timeout-")
                 assert "timed out" in WritableGateway.tool_result, WritableGateway.tool_result
-                time.sleep(2)
+                time.sleep(late_delay)
                 assert not any((workspace / f"{prefix}-{job}-late").exists()
                                for prefix in ("normal", "cancel", "timeout") for job in ("group", "detached"))
                 print("PASS: bash completion, cancellation and timeout reap same-group and detached jobs without signaling unrelated processes")
@@ -409,7 +415,7 @@ def run(binary):
                 request = start_call(client, sid, "running disconnect")
                 client.send(decision(request[1], "allow_once"))
                 wait_jobs("disconnect-")
-            time.sleep(2)
+            time.sleep(late_delay)
             assert not any((workspace / f"disconnect-{job}-late").exists() for job in ("group", "detached"))
             print("PASS: frozen Skills and no extension loading on reload; disconnect denies pending write and reaps running jobs")
 
