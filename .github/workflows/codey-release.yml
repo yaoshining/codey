@@ -1,0 +1,138 @@
+name: Codey Release Packages
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['codey/**', 'packages/**', 'package*.json', 'tsconfig.json', 'pi-test.sh', '.github/workflows/codey-release.yml']
+  push:
+    tags: ['codey-v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codey-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.repository == 'yaoshining/codey'
+    name: package (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, platform: darwin-arm64, arch: arm64 }
+          - { runner: macos-15-intel, platform: darwin-x64, arch: x64 }
+          - { runner: ubuntu-22.04, platform: linux-x64, arch: x64 }
+          - { runner: ubuntu-22.04-arm, platform: linux-arm64, arch: arm64 }
+          - { runner: windows-2025, platform: win32-x64, arch: x64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+      - name: Build and verify the relocated release archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          test "$(node -p 'process.platform+"-"+process.arch')" = "$TARGET"
+          git diff --quiet HEAD
+          node --test codey/test/release-install.test.mjs
+          node codey/release-bundle.mjs build "$RUNNER_TEMP/codey-dist"
+      - name: Exercise installed Unix release package
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node --input-type=module -e 'import {codeyVersion} from "./codey/version.mjs"; console.log(codeyVersion)')
+          ROOT=$(mktemp -d)
+          trap 'rm -rf "$ROOT"' EXIT
+          mkdir -p "$ROOT/payload" "$ROOT/home"
+          tar -xzf "$RUNNER_TEMP/codey-dist/codey-$VERSION-${{ matrix.platform }}.tar.gz" -C "$ROOT/payload"
+          REV=$(node -p 'require(process.argv[1]).revision' "$ROOT/payload/.codey-release.json")
+          export CODEY_INSTALL_DIR="$ROOT/install" CODEY_BIN_DIR="$ROOT/bin" CODEY_RELEASE_DIR="$ROOT/payload" CODEY_RELEASE_VERSION="$VERSION" HOME="$ROOT/home" SHELL=/bin/bash
+          bash "$ROOT/payload/codey/install.sh" "$REV"
+          bash "$ROOT/payload/codey/install.sh" "$REV"
+          test "$("$ROOT/bin/codey" --version)" = "$VERSION"
+          "$ROOT/bin/codey" --pi-version
+          "$ROOT/bin/codey" acp --probe-bot-capabilities
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python3 -u "$ROOT/payload/codey/sandbox/macos/strict-bot-writable.integration.py" "$ROOT/bin/codey"
+          fi
+      - name: Exercise installed Windows release package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = node --input-type=module -e 'import {codeyVersion} from "./codey/version.mjs"; console.log(codeyVersion)'
+          $root = Join-Path $env:RUNNER_TEMP 'Codey release install # smoke'
+          New-Item -ItemType Directory -Path "$root/payload" -Force | Out-Null
+          tar.exe -xzf "$env:RUNNER_TEMP/codey-dist/codey-$version-win32-x64.tar.gz" -C "$root/payload"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $metadata = Get-Content -Raw "$root/payload/.codey-release.json" | ConvertFrom-Json
+          $env:CODEY_INSTALL_DIR = "$root/install"
+          $env:CODEY_BIN_DIR = "$root/bin"
+          & "$root/payload/codey/install.ps1" -Revision $metadata.revision -ReleaseDirectory "$root/payload" -ReleaseVersion $version -NoPathUpdate
+          & "$root/payload/codey/install.ps1" -Revision $metadata.revision -ReleaseDirectory "$root/payload" -ReleaseVersion $version -NoPathUpdate
+          $actual = & "$root/bin/codey.cmd" --version
+          if ($LASTEXITCODE -or $actual -cne $version) { throw 'Installed release version does not match.' }
+          & "$root/bin/codey.cmd" --pi-version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$root/bin/codey.cmd" acp --probe-bot-capabilities
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: codey-release-${{ matrix.platform }}
+          path: ${{ runner.temp }}/codey-dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    if: github.repository == 'yaoshining/codey' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/codey-v')
+    needs: package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: codey-release-*
+          path: dist
+          merge-multiple: true
+      - name: Publish checksum manifest, installers and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node --input-type=module -e 'import {codeyVersion} from "./codey/version.mjs"; console.log(codeyVersion)')
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "codey-v$VERSION"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-x64; do
+            test -s "dist/codey-$VERSION-$target.tar.gz"
+          done
+          test "$(find dist -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 5
+          awk -v heading="## $VERSION" '$0==heading {found=1; next} found && /^## / {exit} found { print } END {if (!found) exit 1}' codey/CHANGELOG.md > release-notes.md
+          test -s release-notes.md
+          cp codey/install-release.sh codey/Install-Codey.ps1 dist/
+          (cd dist; sha256sum *.tar.gz install-release.sh Install-Codey.ps1 > SHA256SUMS)
+          # Never overwrite an immutable release or publish a subset of artifacts.
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft,isPrerelease > published-releases.json
+          node --input-type=module -e 'import fs from "node:fs"; const current=process.argv[1].split(".").map(Number); const releases=JSON.parse(fs.readFileSync("published-releases.json","utf8")); for(const r of releases){if(r.isDraft||r.isPrerelease||!/^codey-v[0-9]+\.[0-9]+\.[0-9]+$/.test(r.tagName)) continue; const previous=r.tagName.slice(7).split(".").map(Number); const i=current.findIndex((v,i)=>v!==previous[i]); if(i===-1||previous[i]>current[i]) throw Error("Codey release versions must increase: "+r.tagName);}' "$VERSION"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Codey $VERSION" --notes-file release-notes.md dist/*

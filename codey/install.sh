@@ -6,7 +6,12 @@ fail() { printf 'Codey: %s\n' "$*" >&2; exit 1; }
 
 REVISION="${1:-}"
 [[ "$#" -eq 1 && "$REVISION" =~ ^[0-9a-f]{40}$ ]] || fail "Usage: bash codey/install.sh <full commit SHA>"
-for TOOL in git node npm tar; do
+if [[ -n "${CODEY_RELEASE_DIR:-}" ]]; then
+  REQUIRED_TOOLS=(node cp)
+else
+  REQUIRED_TOOLS=(git node npm tar)
+fi
+for TOOL in "${REQUIRED_TOOLS[@]}"; do
   command -v "$TOOL" >/dev/null 2>&1 || fail "$TOOL is required (Node.js 22.19 or newer)."
 done
 node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)' || fail "Node.js 22.19 or newer is required."
@@ -58,7 +63,12 @@ if [[ -e "$CHECKOUT" ]]; then
   fi
   run_install_check "$CHECKOUT/codey/smoke.mjs"
 else
-  if [[ -n "${CODEY_SOURCE_ARCHIVE_FILE:-}" || "${CODEY_SOURCE_ARCHIVE:-0}" = 1 ]]; then
+  if [[ -n "${CODEY_RELEASE_DIR:-}" ]]; then
+    [[ "$CODEY_RELEASE_DIR" = /* && -d "$CODEY_RELEASE_DIR" && -n "${CODEY_RELEASE_VERSION:-}" ]] || fail "A release payload directory and version are required."
+    mkdir "$STAGE/checkout"
+    cp -Rp "$CODEY_RELEASE_DIR/." "$STAGE/checkout/"
+    node "$STAGE/checkout/codey/release-bundle.mjs" verify "$STAGE/checkout" "$CODEY_RELEASE_VERSION" "$REVISION" >/dev/null
+  elif [[ -n "${CODEY_SOURCE_ARCHIVE_FILE:-}" || "${CODEY_SOURCE_ARCHIVE:-0}" = 1 ]]; then
     if [[ -n "${CODEY_SOURCE_ARCHIVE_FILE:-}" ]]; then
       archive="$CODEY_SOURCE_ARCHIVE_FILE"
       [[ -f "$archive" && -r "$archive" ]] || fail "Source archive is not a readable file: $archive"
@@ -84,8 +94,10 @@ else
     git -C "$STAGE/checkout" checkout --quiet --detach FETCH_HEAD
     [[ "$(git -C "$STAGE/checkout" rev-parse HEAD)" = "$REVISION" ]] || fail "Downloaded checkout does not match $REVISION."
   fi
-  (cd "$STAGE/checkout" && npm ci --ignore-scripts --no-audit --no-fund)
-  run_install_check "$STAGE/checkout/codey/hydrate-model-data.mjs"
+  if [[ -z "${CODEY_RELEASE_DIR:-}" ]]; then
+    (cd "$STAGE/checkout" && npm ci --ignore-scripts --no-audit --no-fund)
+    run_install_check "$STAGE/checkout/codey/hydrate-model-data.mjs"
+  fi
   run_install_check "$STAGE/checkout/codey/smoke.mjs"
   mv "$STAGE/checkout" "$CHECKOUT"
 fi

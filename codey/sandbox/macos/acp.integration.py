@@ -260,7 +260,7 @@ def run(binary, t3_fixture=None):
         (standard / "ego-browser").symlink_to(ego / "ego-skills", target_is_directory=True)
         duplicate = write_skill(resources, "standard-notes", "Unapproved duplicate", "DUPLICATE_MARKER")
         (agent / "skills/standard-notes").symlink_to(duplicate.parent, target_is_directory=True)
-        oversized = write_skill(resources, "oversized-notes", "Oversized fixture", "x" * (48 * 1024))
+        oversized = write_skill(resources, "oversized-notes", "Oversized fixture", "x" * (128 * 1024))
         (standard / "oversized-notes").symlink_to(oversized.parent, target_is_directory=True)
         internal = write_skill(standard / "shared", "shared-notes", "Internal linked fixture", "INTERNAL_LINK_SKILL_BODY")
         (standard / "shared-notes").symlink_to(internal.parent, target_is_directory=True)
@@ -440,7 +440,7 @@ def run(binary, t3_fixture=None):
             assert "$project-notes" in listing and "Skipped $remote-notes" in listing and str(outside) not in listing
             assert "Skipped $broken-notes" in listing and "Skipped $cycle-notes" in listing
             assert "$openspec-verify-change — Verify implementation against a change artifact. Report issues with file locations." in listing
-            for unavailable in ("$remote-notes", "$linked-file", "$dynamic-notes", "$broken-notes", "$cycle-notes", "$writable-notes", "$large-args " + "x" * 100):
+            for unavailable in ("$remote-notes", "$linked-file", "$dynamic-notes", "$broken-notes", "$cycle-notes", "$writable-notes", "$large-args " + "x" * 200):
                 skill_prompt(unavailable, succeeds=False)
             assert len(Model.requests) == before_skills and not (workspace / "dynamic-ran").exists()
             assert skill_prompt("$personal-notes literal $(touch skill-ran)")["stopReason"] == "end_turn"

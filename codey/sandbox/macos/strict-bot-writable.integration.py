@@ -170,6 +170,10 @@ def run(binary):
             connected = {**empty, "mcpServers": [gateway]}
             q = shlex.quote
             pinned = write_skill(workspace / "pinned", "pinned", "Pinned fixture", "TRUSTED_WORKSPACE_SKILL $ARGUMENTS")
+            # Regression: a pinned skill larger than the former 48/64 KiB limits must load and run.
+            with pinned.open("a") as stream:
+                stream.write("x" * (84729 - pinned.stat().st_size))
+            assert pinned.stat().st_size == 84729
             pinned_entry = {"name": "pinned", "path": str(pinned)}
             pinned_manifest = root / "pinned-skills.json"
             pinned_manifest.write_text(json.dumps([pinned_entry]))
@@ -178,7 +182,21 @@ def run(binary):
             failed = subprocess.run([binary, *pinned_launch], env=env, cwd=workspace,
                                     input="", text=True, capture_output=True, timeout=20)
             assert failed.returncode != 0 and "requires a trusted sha256" in failed.stderr, failed
-            pinned_manifest.write_text(json.dumps([{**pinned_entry, "sha256": hashlib.sha256(pinned.read_bytes()).hexdigest()}]))
+            def sized_skill(name, size):
+                skill = write_skill(workspace / "pinned", name, "Sized fixture", f"{name.upper()} $ARGUMENTS")
+                with skill.open("a") as stream:
+                    stream.write("x" * (size - skill.stat().st_size))
+                assert skill.stat().st_size == size
+                return {"name": name, "path": str(skill), "sha256": hashlib.sha256(skill.read_bytes()).hexdigest()}
+
+            pinned_entries = [{**pinned_entry, "sha256": hashlib.sha256(pinned.read_bytes()).hexdigest()},
+                              sized_skill("dfx", 55780), sized_skill("boundary", 128 * 1024)]
+            oversized_entry = sized_skill("oversize", 128 * 1024 + 1)
+            pinned_manifest.write_text(json.dumps([oversized_entry]))
+            failed = subprocess.run([binary, *pinned_launch], env=env, cwd=workspace,
+                                    input="", text=True, capture_output=True, timeout=20)
+            assert failed.returncode != 0 and "skill oversize" in failed.stderr and "128 KiB" in failed.stderr, failed
+            pinned_manifest.write_text(json.dumps(pinned_entries))
 
             # The detached job changes its session and starts with an empty environment.
             # Leave both jobs' output pipes inherited to exercise teardown before the tool result.
@@ -459,9 +477,16 @@ def run(binary):
             with Acp(binary, pinned_launch, workspace, env) as client:
                 attestation(client, workspace)
                 pinned_sid = client.request("session/new", **empty)["sessionId"]
-                assert commands(client) == {"$pinned", "$project-skills"}
+                assert commands(client) == {"$pinned", "$dfx", "$boundary", "$project-skills"}
                 prompt(client, pinned_sid, "$pinned before")
                 assert "TRUSTED_WORKSPACE_SKILL before" in str(WritableGateway.model_requests[-1])
+                prompt(client, pinned_sid, "$dfx before")
+                assert "DFX before" in str(WritableGateway.model_requests[-1])
+                prompt(client, pinned_sid, "$boundary before")
+                assert "BOUNDARY before" in str(WritableGateway.model_requests[-1])
+                models_before = len(WritableGateway.model_requests)
+                assert "128 KiB" in prompt(client, pinned_sid, "$boundary " + "x" * 1000, succeeds=False)["message"]
+                assert len(WritableGateway.model_requests) == models_before
                 request = start_call(client, pinned_sid, "overwrite pinned skill")
                 client.send(decision(request[1], "allow_once"))
                 finish_call(client, request[0])

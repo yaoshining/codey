@@ -3,7 +3,9 @@ param(
     [Parameter(Mandatory = $true, Position = 0)]
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string] $Revision,
-    [switch] $NoPathUpdate
+    [switch] $NoPathUpdate,
+    [string] $ReleaseDirectory,
+    [string] $ReleaseVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,7 +19,8 @@ if ($env:OS -ne 'Windows_NT' -or
     [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') {
     throw 'This Codey installer requires native Windows x64.'
 }
-foreach ($tool in @('git.exe', 'node.exe', 'npm.cmd', 'tar.exe')) {
+$requiredTools = if ($ReleaseDirectory) { @('node.exe') } else { @('git.exe', 'node.exe', 'npm.cmd', 'tar.exe') }
+foreach ($tool in $requiredTools) {
     if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) { throw "$tool is required." }
 }
 $nodeArch = & node.exe -p process.arch
@@ -91,21 +94,58 @@ if ([IO.File]::Exists($pointer)) {
 try {
     if (-not (Test-Path -LiteralPath $checkout)) {
         New-Item -ItemType Directory -Path $stage | Out-Null
-        Invoke-Checked git.exe @('init', '-q', $stage)
-        Invoke-Checked git.exe @('-C', $stage, 'fetch', '--quiet', '--depth', '1', 'https://github.com/yaoshining/codey.git', $Revision)
-        Invoke-Checked git.exe @('-C', $stage, '-c', 'core.longpaths=true', 'checkout', '--quiet', '--detach', 'FETCH_HEAD')
-        $actual = & git.exe -C $stage rev-parse HEAD
-        if ($LASTEXITCODE -ne 0 -or $actual -cne $Revision) { throw 'Fetched commit does not match the requested revision.' }
-        Push-Location -LiteralPath $stage
-        try {
-            Invoke-Checked npm.cmd @('ci', '--ignore-scripts', '--no-audit', '--no-fund')
-            Invoke-Checked node.exe @('codey/hydrate-model-data.mjs')
-            Invoke-Checked node.exe @('codey/smoke.mjs')
-        } finally { Pop-Location }
+        if ($ReleaseDirectory) {
+            if (-not $ReleaseVersion) { throw 'Release version required.' }
+            Get-ChildItem -LiteralPath $ReleaseDirectory -Force | Copy-Item -Destination $stage -Recurse -Force
+            Invoke-Checked node.exe @((Join-Path $stage 'codey/release-bundle.mjs'), 'verify', $stage, $ReleaseVersion, $Revision)
+            Invoke-Checked node.exe @((Join-Path $stage 'codey/smoke.mjs'))
+        } else {
+            Invoke-Checked git.exe @('init', '-q', $stage)
+            Invoke-Checked git.exe @('-C', $stage, 'fetch', '--quiet', '--depth', '1', 'https://github.com/yaoshining/codey.git', $Revision)
+            Invoke-Checked git.exe @('-C', $stage, '-c', 'core.longpaths=true', 'checkout', '--quiet', '--detach', 'FETCH_HEAD')
+            $actual = & git.exe -C $stage rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $Revision) { throw 'Fetched commit does not match the requested revision.' }
+            Push-Location -LiteralPath $stage
+            try {
+                Invoke-Checked npm.cmd @('ci', '--ignore-scripts', '--no-audit', '--no-fund')
+                Invoke-Checked node.exe @('codey/hydrate-model-data.mjs')
+                Invoke-Checked node.exe @('codey/smoke.mjs')
+            } finally { Pop-Location }
+        }
+        # Windows junctions bind absolute paths: restore them after relocation.
+        if ($ReleaseDirectory) {
+            $release = Get-Content -Raw -LiteralPath (Join-Path $stage '.codey-release.json') | ConvertFrom-Json
+            foreach ($link in $release.windowsLinks) {
+                $junction = Join-Path $stage $link.path
+                [IO.Directory]::Delete($junction)
+            }
+        }
         [IO.Directory]::Move($stage, $checkout)
+        if ($ReleaseDirectory) {
+            try {
+                Invoke-Checked node.exe @((Join-Path $checkout 'codey/release-bundle.mjs'), 'verify', $checkout, $ReleaseVersion, $Revision)
+                Invoke-Checked node.exe @((Join-Path $checkout 'codey/smoke.mjs'))
+            } catch {
+                # Remove only this newly created, unselected checkout. Unlink junctions first.
+                foreach ($link in $release.windowsLinks) {
+                    $junction = Join-Path $checkout $link.path
+                    $item = Get-Item -LiteralPath $junction -Force -ErrorAction SilentlyContinue
+                    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        [IO.Directory]::Delete($junction)
+                    }
+                }
+                Remove-Item -LiteralPath $checkout -Recurse -Force
+                throw
+            }
+        }
     } else {
-        $actual = & git.exe -C $checkout rev-parse HEAD
-        if ($LASTEXITCODE -ne 0 -or $actual -cne $Revision) { throw "Unexpected revision at $checkout." }
+        $sourceMarker = Join-Path $checkout '.codey-source-revision'
+        if ((Test-Path -LiteralPath $sourceMarker -PathType Leaf) -and -not (Test-Path -LiteralPath (Join-Path $checkout '.git'))) {
+            if ((Get-Content -Raw -LiteralPath $sourceMarker).Trim() -cne $Revision) { throw "Unexpected revision at $checkout." }
+        } else {
+            $actual = & git.exe -C $checkout rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $Revision) { throw "Unexpected revision at $checkout." }
+        }
         Invoke-Checked node.exe @((Join-Path $checkout 'codey\smoke.mjs'))
     }
     $bootstrapSource = Join-Path $checkout 'codey\windows-bootstrap.mjs'

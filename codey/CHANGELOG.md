@@ -1,0 +1,28 @@
+# Codey Changelog
+
+Codey has its own [Semantic Versioning](https://semver.org/) independently of the embedded Pi runtime. `codey --version` displays the Codey version; `codey --pi-version` displays the pinned Pi version. Releases use `codey-vMAJOR.MINOR.PATCH` tags. Increment PATCH for compatible fixes, MINOR for meaningful new capabilities (including incompatible changes while 0.x), and MAJOR for stable breaking changes. Update `codey/version.mjs` and this changelog together before tagging. Never overwrite a released tag or asset.
+
+## 0.1.0
+
+First published Codey release. Based on Pi 1.11.0.
+
+### Added
+
+- Independent Codey CLI, settings, trust, model providers, sessions and Pi-compatible `codey-t3` entry without replacing stock Pi.
+- Native task lists, structured questions, planning, review, Git worktrees, and workspace trust controls.
+- MCP configuration, OAuth, provider model discovery and Y3 cross-provider integration.
+- macOS strict Bot ACP: read-only (v1), supervised write (v2), and v3 permission selections for supervised, auto-accept edits, automatic offline commands, and full access within the authorized Bot workspace. Gateway-only MCP, Skills allowlists, explicit permission ceilings, cancellation and revocation remain enforced.
+- Platform-specific CI-built release archives for macOS arm64/x64, Linux arm64/x64 and Windows x64, with locked production dependencies and pinned model metadata. Release installation no longer fetches Git source or runs npm install.
+- SHA-256 manifest, version-pinned release installers, relocated archive and installed CLI smoke checks before publication.
+
+### Improved
+
+- Prefer `.codey/` project configuration with legacy `.pi/` fallback without migrating user files.
+- ChatGPT/Codex models and supported speed and reasoning selections, alongside other configured model providers.
+- Strict Bot Skill authorization now accepts SKILL.md up to 128 KiB, including larger DevEco Skills; named validation errors and SHA-256 pinning remain intact.
+- Preserve existing Codey/Pi data, previous installed revisions, and ordinary ACP compatibility during upgrades.
+
+### Platform and integration notes
+
+- Node.js 22.19 or newer is required; native Windows x64 uses the ordinary Codey provider. Strict Bot Seatbelt capabilities are macOS-only and fail closed elsewhere.
+- Y3 must read the new `strictPermissions` v3 capability to expose the additional Bot permission selections. Larger strict Skills also require the corresponding Y3 allowance increase.
