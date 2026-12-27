@@ -39,7 +39,13 @@ foreach ($dir in @($root, $bin)) {
 }
 $root = (Get-Item -LiteralPath $root).FullName
 $bin = (Get-Item -LiteralPath $bin).FullName
-$checkout = Join-Path $root $Revision
+# Keep an existing source checkout at the same revision intact.
+$checkout = if ($ReleaseDirectory) { Join-Path $root ('release-' + $Revision) } else { Join-Path $root $Revision }
+if ($ReleaseDirectory -and -not $ReleaseVersion) { throw 'Release version required.' }
+$checkoutItem = Get-Item -LiteralPath $checkout -Force -ErrorAction SilentlyContinue
+if ($checkoutItem -and (-not $checkoutItem.PSIsContainer -or ($checkoutItem.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+    throw "Refusing to use an unrelated checkout at $checkout."
+}
 $stage = Join-Path $root ('.install-' + [guid]::NewGuid().ToString('N'))
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
@@ -86,7 +92,7 @@ $pointer = Join-Path $bin '.codey-current.json'
 if ([IO.File]::Exists($pointer)) {
     $previous = [IO.File]::ReadAllText($pointer) | ConvertFrom-Json
     $rootPattern = '^' + [Regex]::Escape($root.TrimEnd([IO.Path]::DirectorySeparatorChar)) +
-        '[\\/][0-9a-f]{40}$'
+        '[\\/](release-)?[0-9a-f]{40}$'
     if ($previous.format -ne 'codey-install-v1' -or $previous.checkout -notmatch $rootPattern) {
         throw "Refusing to replace an unrelated installation pointer at $pointer."
     }
@@ -95,7 +101,6 @@ try {
     if (-not (Test-Path -LiteralPath $checkout)) {
         New-Item -ItemType Directory -Path $stage | Out-Null
         if ($ReleaseDirectory) {
-            if (-not $ReleaseVersion) { throw 'Release version required.' }
             Get-ChildItem -LiteralPath $ReleaseDirectory -Force | Copy-Item -Destination $stage -Recurse -Force
             Invoke-Checked node.exe @((Join-Path $stage 'codey/release-bundle.mjs'), 'verify', $stage, $ReleaseVersion, $Revision)
             Invoke-Checked node.exe @((Join-Path $stage 'codey/smoke.mjs'))
@@ -140,7 +145,9 @@ try {
         }
     } else {
         $sourceMarker = Join-Path $checkout '.codey-source-revision'
-        if ((Test-Path -LiteralPath $sourceMarker -PathType Leaf) -and -not (Test-Path -LiteralPath (Join-Path $checkout '.git'))) {
+        if ($ReleaseDirectory) {
+            Invoke-Checked node.exe @((Join-Path $ReleaseDirectory 'codey/release-bundle.mjs'), 'verify', $checkout, $ReleaseVersion, $Revision)
+        } elseif ((Test-Path -LiteralPath $sourceMarker -PathType Leaf) -and -not (Test-Path -LiteralPath (Join-Path $checkout '.git'))) {
             if ((Get-Content -Raw -LiteralPath $sourceMarker).Trim() -cne $Revision) { throw "Unexpected revision at $checkout." }
         } else {
             $actual = & git.exe -C $checkout rev-parse HEAD

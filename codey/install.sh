@@ -22,7 +22,14 @@ BIN_DIR="${CODEY_BIN_DIR:-$HOME/.local/bin}"
 mkdir -p "$INSTALL_DIR" "$BIN_DIR"
 INSTALL_DIR="$(cd -P "$INSTALL_DIR" && pwd)"
 BIN_DIR="$(cd -P "$BIN_DIR" && pwd)"
+# Separate release payloads from source installations at the same revision.
+# Never replace the user's previous checkout, even when Git is unavailable.
 CHECKOUT="$INSTALL_DIR/$REVISION"
+if [[ -n "${CODEY_RELEASE_DIR:-}" ]]; then
+  [[ "$CODEY_RELEASE_DIR" = /* && -d "$CODEY_RELEASE_DIR" && -n "${CODEY_RELEASE_VERSION:-}" ]] || fail "A release payload directory and version are required."
+  CHECKOUT="$INSTALL_DIR/release-$REVISION"
+fi
+[[ ! -L "$CHECKOUT" ]] || fail "Refusing a symlinked checkout: $CHECKOUT"
 ENTRY="$BIN_DIR/codey"
 T3_ENTRY="$BIN_DIR/codey-t3"
 
@@ -32,7 +39,7 @@ if [[ -e "$ENTRY" || -L "$ENTRY" ]]; then
   OLD_TARGET="$(readlink "$ENTRY")"
   OLD_REVISION="${OLD_TARGET#"$INSTALL_DIR"/}"
   OLD_REVISION="${OLD_REVISION%/codey/bin/codey}"
-  [[ "$OLD_REVISION" =~ ^[0-9a-f]{40}$ && "$OLD_TARGET" = "$INSTALL_DIR/$OLD_REVISION/codey/bin/codey" ]] || fail "Refusing to replace an unrelated link at $ENTRY."
+  [[ "$OLD_REVISION" =~ ^(release-)?[0-9a-f]{40}$ && "$OLD_TARGET" = "$INSTALL_DIR/$OLD_REVISION/codey/bin/codey" ]] || fail "Refusing to replace an unrelated link at $ENTRY."
 fi
 
 # The relative T3 alias follows the same checked-out revision whenever Codey is updated.
@@ -56,7 +63,10 @@ run_install_check() {
 }
 
 if [[ -e "$CHECKOUT" ]]; then
-  if [[ -f "$CHECKOUT/.codey-source-revision" && ! -e "$CHECKOUT/.git" ]]; then
+  if [[ -n "${CODEY_RELEASE_DIR:-}" ]]; then
+    # Validate the existing release with the newly downloaded verified payload.
+    node "$CODEY_RELEASE_DIR/codey/release-bundle.mjs" verify "$CHECKOUT" "$CODEY_RELEASE_VERSION" "$REVISION" >/dev/null
+  elif [[ -f "$CHECKOUT/.codey-source-revision" && ! -e "$CHECKOUT/.git" ]]; then
     [[ "$(<"$CHECKOUT/.codey-source-revision")" = "$REVISION" ]] || fail "Existing archive has a different revision: $CHECKOUT"
   else
     [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" = "$REVISION" ]] || fail "Existing checkout has a different revision: $CHECKOUT"
@@ -64,7 +74,6 @@ if [[ -e "$CHECKOUT" ]]; then
   run_install_check "$CHECKOUT/codey/smoke.mjs"
 else
   if [[ -n "${CODEY_RELEASE_DIR:-}" ]]; then
-    [[ "$CODEY_RELEASE_DIR" = /* && -d "$CODEY_RELEASE_DIR" && -n "${CODEY_RELEASE_VERSION:-}" ]] || fail "A release payload directory and version are required."
     mkdir "$STAGE/checkout"
     cp -Rp "$CODEY_RELEASE_DIR/." "$STAGE/checkout/"
     node "$STAGE/checkout/codey/release-bundle.mjs" verify "$STAGE/checkout" "$CODEY_RELEASE_VERSION" "$REVISION" >/dev/null

@@ -128,7 +128,7 @@ Codey ACP 在 `configOptions` 的模型选项与兼容的 `models.availableModel
 - 个人技能可放在 `~/.agents/skills/<name>/SKILL.md` 或 `~/.codey/agent/skills/<name>/SKILL.md`，同名时优先使用 Codey 目录。刷新 Local ACP provider 后，在对话框输入 `$` 查找并点选技能。如果 T3 已开启在 `/` 菜单显示技能，也可从那里点选。
 - 项目技能放在所选工作区根目录的 `.agents/skills/<name>/SKILL.md`。在实际项目聊天发送 `$project-skills`，即可在当前对话内列出项目技能，无需请求模型。发送 `$<name>` 使用技能。当前 T3 Local ACP 菜单按 provider 共用，因此菜单只显示个人技能和同一个项目列表入口。
 - `SKILL.md` 的 YAML 头需有 `name` 和 `description`，名称须与目录相同，使用小写 ASCII 字母、数字和连字符，最多 64 字符。`user-invocable: false` 的技能不会加载。同名时已可用的个人技能优先，其次是当前项目的技能，最后才是待核准提示。把 `$<name>` 放在消息开头可传参，如 `$draft-notes 修订第二段`。正文中的 `$ARGUMENTS` 会替换为字面参数。消息中间的 `$<name>` 只选取技能，整条消息仍作为请求。
-- 所选正文随本轮用户消息发送给所选模型。Seatbelt 从工作区读取项目技能，目录链接的最终目标必须在当前工作区内，`SKILL.md` 须为普通文件。单文件上限 48 KiB，菜单最多列 64 项。普通终端和 Pi RPC 沿用各自的技能机制。
+- 所选正文随本轮用户消息发送给所选模型。Seatbelt 从工作区读取项目技能，目录链接的最终目标必须在当前工作区内，`SKILL.md` 须为普通文件。单文件上限 128 KiB，菜单最多列 64 项。普通终端和 Pi RPC 沿用各自的技能机制。
 - 个人技能目录链接可自动指向上述两个个人技能根目录内的技能。个人目录和文件须归当前用户所有，且群组和其他用户无写权限。外部目录链接须单独核准，见下方。损坏、循环或越界链接会被跳过。
 - 从其他 provider 切到 Codey ACP 后，`$project-skills` 仍在本地执行，交接历史保留给下一次模型请求。若 T3 文本中出现多个交接分隔符，Codey 将整段作为普通对话内容处理。
 

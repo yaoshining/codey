@@ -59,10 +59,18 @@ jobs:
           mkdir -p "$ROOT/payload" "$ROOT/home"
           tar -xzf "$RUNNER_TEMP/codey-dist/codey-$VERSION-${{ matrix.platform }}.tar.gz" -C "$ROOT/payload"
           REV=$(node -p 'require(process.argv[1]).revision' "$ROOT/payload/.codey-release.json")
+          # A previous source installation at the same SHA must remain intact.
+          mkdir -p "$ROOT/install/$REV/.git"
+          printf 'source checkout retained' > "$ROOT/install/$REV/sentinel"
+          mkdir -p "$ROOT/bin"
+          ln -s "$ROOT/install/$REV/codey/bin/codey" "$ROOT/bin/codey"
+          ln -s codey "$ROOT/bin/codey-t3"
           export CODEY_INSTALL_DIR="$ROOT/install" CODEY_BIN_DIR="$ROOT/bin" CODEY_RELEASE_DIR="$ROOT/payload" CODEY_RELEASE_VERSION="$VERSION" HOME="$ROOT/home" SHELL=/bin/bash
           bash "$ROOT/payload/codey/install.sh" "$REV"
           bash "$ROOT/payload/codey/install.sh" "$REV"
           test "$("$ROOT/bin/codey" --version)" = "$VERSION"
+          test -f "$ROOT/install/release-$REV/.codey-release.json"
+          test "$(cat "$ROOT/install/$REV/sentinel")" = "source checkout retained"
           "$ROOT/bin/codey" --pi-version
           "$ROOT/bin/codey" acp --probe-bot-capabilities
           if [[ "$RUNNER_OS" == macOS ]]; then
@@ -78,12 +86,18 @@ jobs:
           & (Join-Path $env:SystemRoot "System32/tar.exe") -xzf "$env:RUNNER_TEMP/codey-dist/codey-$version-win32-x64.tar.gz" -C "$root/payload"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $metadata = Get-Content -Raw "$root/payload/.codey-release.json" | ConvertFrom-Json
+          New-Item -ItemType Directory -Path "$root/install/$($metadata.revision)/.git" -Force | Out-Null
+          Set-Content -NoNewline -LiteralPath "$root/install/$($metadata.revision)/sentinel" 'source checkout retained'
+          New-Item -ItemType Directory -Path "$root/bin" -Force | Out-Null
+          @{ format = 'codey-install-v1'; checkout = (Join-Path (Get-Item -LiteralPath "$root/install").FullName $metadata.revision) } | ConvertTo-Json -Compress | Set-Content -LiteralPath "$root/bin/.codey-current.json"
           $env:CODEY_INSTALL_DIR = "$root/install"
           $env:CODEY_BIN_DIR = "$root/bin"
           & "$root/payload/codey/install.ps1" -Revision $metadata.revision -ReleaseDirectory "$root/payload" -ReleaseVersion $version -NoPathUpdate
           & "$root/payload/codey/install.ps1" -Revision $metadata.revision -ReleaseDirectory "$root/payload" -ReleaseVersion $version -NoPathUpdate
           $actual = & "$root/bin/codey.cmd" --version
           if ($LASTEXITCODE -or $actual -cne $version) { throw 'Installed release version does not match.' }
+          if (-not (Test-Path -LiteralPath "$root/install/release-$($metadata.revision)/.codey-release.json") -or
+              (Get-Content -Raw -LiteralPath "$root/install/$($metadata.revision)/sentinel") -cne 'source checkout retained') { throw 'Release did not preserve the source checkout.' }
           & "$root/bin/codey.cmd" --pi-version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$root/bin/codey.cmd" acp --probe-bot-capabilities
@@ -98,6 +112,9 @@ jobs:
   publish:
     if: github.repository == 'yaoshining/codey' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/codey-v')
     needs: package
+    concurrency:
+      group: codey-release-publish
+      cancel-in-progress: false
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
