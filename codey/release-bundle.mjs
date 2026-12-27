@@ -105,6 +105,13 @@ function build(out) {
     verify(extracted, codeyVersion, revision);
     run(process.execPath, ["codey/smoke.mjs"], extracted);
     const probeEntry = "codey/sandbox/bot-probe-entry.mjs";
+    if (process.platform === "darwin") {
+      // Run the real backend first. A timed-out quick capability probe returns
+      // before its aborted worker has completed cleanup, so starting a second
+      // preflight immediately can contend with that cleanup on slow CI hosts.
+      // This mandatory check has the full backend startup/cleanup budget.
+      execFileSync(process.execPath, [probeEntry, "--writable-preflight"], { cwd: extracted, stdio: "inherit", timeout: 60000 });
+    }
     const probe = JSON.parse(execFileSync(process.execPath, [probeEntry], { cwd: extracted, encoding: "utf8", timeout: 30000 }));
     console.log(`Relocated Bot capability probe: ${JSON.stringify(probe)}`);
     if (probe.protocolVersion !== 1 || probe.strictWritable?.protocolVersion !== 2 || probe.strictPermissions?.protocolVersion !== 3) throw new Error("Incorrect Bot capability protocol in release artifact.");
@@ -115,12 +122,8 @@ function build(out) {
         // capability probe's 2s budget, even when the actual backend works.
         // Accept only its explicit timeout, never an unavailable/failed backend.
         if (probe.strictPermissions.reasons?.length !== 1 || probe.strictPermissions.reasons[0] !== "writable_sandbox_preflight_timeout") throw new Error("macOS release writable sandbox probe did not pass.");
-        console.log("Writable capability probe timed out; requiring the full, real sandbox startup check.");
+        console.log("Writable capability probe timed out; the mandatory real sandbox startup check already passed.");
       }
-      // Exercise the identical writable backend without the UI probe's short
-      // deadline. Any failure blocks the archive; installed ACP integration is
-      // also required by the package workflow before artifact upload.
-      execFileSync(process.execPath, [probeEntry, "--writable-preflight"], { cwd: extracted, stdio: "inherit", timeout: 30000 });
     }
     if (process.platform !== "darwin" && (probe.readOnlySandbox !== "unavailable" || probe.strictPermissions.status !== "unavailable")) throw new Error("Unsupported platform must not advertise a sandbox.");
     console.log(`Verified ${archive} ${createHash("sha256").update(readFileSync(archive)).digest("hex")}`);
