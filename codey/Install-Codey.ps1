@@ -15,7 +15,7 @@ try {
     if ($actual -cne $expected) { throw 'Release archive checksum mismatch.' }
     $payload = Join-Path $tmp 'payload'
     New-Item -ItemType Directory -Path $payload | Out-Null
-    & tar.exe -xzf (Join-Path $tmp $asset) -C $payload
+    & (Join-Path $env:SystemRoot "System32/tar.exe") -xzf (Join-Path $tmp $asset) -C $payload
     if ($LASTEXITCODE) { throw 'Cannot extract Codey release archive.' }
     # The installer restores relocatable junctions only after copying the payload.
     $release = Get-Content -Raw -LiteralPath (Join-Path $payload '.codey-release.json') | ConvertFrom-Json

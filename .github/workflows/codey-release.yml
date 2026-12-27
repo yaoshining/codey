@@ -75,7 +75,7 @@ jobs:
           $version = node --input-type=module -e 'import {codeyVersion} from "./codey/version.mjs"; console.log(codeyVersion)'
           $root = Join-Path $env:RUNNER_TEMP 'Codey release install # smoke'
           New-Item -ItemType Directory -Path "$root/payload" -Force | Out-Null
-          tar.exe -xzf "$env:RUNNER_TEMP/codey-dist/codey-$version-win32-x64.tar.gz" -C "$root/payload"
+          & (Join-Path $env:SystemRoot "System32/tar.exe") -xzf "$env:RUNNER_TEMP/codey-dist/codey-$version-win32-x64.tar.gz" -C "$root/payload"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $metadata = Get-Content -Raw "$root/payload/.codey-release.json" | ConvertFrom-Json
           $env:CODEY_INSTALL_DIR = "$root/install"

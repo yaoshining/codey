@@ -12,6 +12,8 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const platform = `${process.platform}-${process.arch}`;
 const platforms = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "win32-x64"];
 const marker = ".codey-release.json";
+// Avoid GNU tar interpreting Windows drive-letter archive paths as remote hosts.
+const tar = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 const within = (base, path) => {
   const rel = relative(base, path);
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -96,16 +98,30 @@ function build(out) {
     writeFileSync(join(payload, marker), JSON.stringify({ format: "codey-release-v1", version: codeyVersion, revision, platform, windowsLinks }, null, 2) + "\n");
     mkdirSync(out, { recursive: true });
     const archive = join(out, `codey-${codeyVersion}-${platform}.tar.gz`);
-    run("tar", ["-czf", archive, "-C", payload, "."], root);
+    run(tar, ["-czf", archive, "-C", payload, "."], root);
     // Validate the actual shipped archive after relocation, not the build checkout.
     mkdirSync(extracted);
-    run("tar", ["-xzf", archive, "-C", extracted], root);
+    run(tar, ["-xzf", archive, "-C", extracted], root);
     verify(extracted, codeyVersion, revision);
     run(process.execPath, ["codey/smoke.mjs"], extracted);
-    let probe = JSON.parse(execFileSync(process.execPath, ["codey/sandbox/bot-probe-entry.mjs"], { cwd: extracted, encoding: "utf8" }));
-    if (process.platform === "darwin" && probe.strictPermissions?.status !== "supported") probe = JSON.parse(execFileSync(process.execPath, ["codey/sandbox/bot-probe-entry.mjs"], { cwd: extracted, encoding: "utf8" }));
+    const probeEntry = "codey/sandbox/bot-probe-entry.mjs";
+    const probe = JSON.parse(execFileSync(process.execPath, [probeEntry], { cwd: extracted, encoding: "utf8", timeout: 30000 }));
+    console.log(`Relocated Bot capability probe: ${JSON.stringify(probe)}`);
     if (probe.protocolVersion !== 1 || probe.strictWritable?.protocolVersion !== 2 || probe.strictPermissions?.protocolVersion !== 3) throw new Error("Incorrect Bot capability protocol in release artifact.");
-    if (process.platform === "darwin" && (probe.readOnlySandbox !== "supported" || probe.strictPermissions.status !== "supported")) throw new Error("macOS release sandbox probe did not pass.");
+    if (process.platform === "darwin") {
+      if (probe.readOnlySandbox !== "supported") throw new Error("macOS release read-only sandbox probe did not pass.");
+      if (probe.strictPermissions.status !== "supported") {
+        // On a busy CI runner, compilation and startup can exceed the public
+        // capability probe's 2s budget, even when the actual backend works.
+        // Accept only its explicit timeout, never an unavailable/failed backend.
+        if (probe.strictPermissions.reasons?.length !== 1 || probe.strictPermissions.reasons[0] !== "writable_sandbox_preflight_timeout") throw new Error("macOS release writable sandbox probe did not pass.");
+        console.log("Writable capability probe timed out; requiring the full, real sandbox startup check.");
+      }
+      // Exercise the identical writable backend without the UI probe's short
+      // deadline. Any failure blocks the archive; installed ACP integration is
+      // also required by the package workflow before artifact upload.
+      execFileSync(process.execPath, [probeEntry, "--writable-preflight"], { cwd: extracted, stdio: "inherit", timeout: 30000 });
+    }
     if (process.platform !== "darwin" && (probe.readOnlySandbox !== "unavailable" || probe.strictPermissions.status !== "unavailable")) throw new Error("Unsupported platform must not advertise a sandbox.");
     console.log(`Verified ${archive} ${createHash("sha256").update(readFileSync(archive)).digest("hex")}`);
   } finally { rmSync(temp, { recursive: true, force: true }); }

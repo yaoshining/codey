@@ -32,7 +32,10 @@ export async function hydrateModelData(root) {
 		const archivePath = join(staging, "pi-ai.tgz");
 		writeFileSync(archivePath, archive);
 		// Extract only metadata after verifying the archive; no package scripts or code run.
-		execFileSync("tar", ["-xzf", archivePath, "-C", staging, "package/dist/providers/data"]);
+		// Git Bash can put GNU tar first on PATH; it interprets a Windows drive
+		// letter as a remote host. Use the native Windows archive utility.
+		const tar = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+		execFileSync(tar, ["-xzf", archivePath, "-C", staging, "package/dist/providers/data"]);
 		const target = join(packageRoot, "src/providers/data");
 		const previous = join(staging, "previous");
 		const hadPrevious = existsSync(target);
