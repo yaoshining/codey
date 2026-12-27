@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseFrontmatter } from "../../../packages/coding-agent/src/utils/frontmatter.ts";
 
 const maxHeader = 8 * 1024;
-const maxSkill = 48 * 1024;
+export const maxSkillBytes = 128 * 1024;
 const maxEntries = 512;
 const maxCatalog = 64;
 const maxDiagnostics = 16;
@@ -65,7 +65,7 @@ function resolveEntry(base, roots, { root, uid }, name) {
 }
 
 function fileAllowed(stat, uid, external) {
-	return stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= maxSkill &&
+	return stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= maxSkillBytes &&
 		(external ? stat.uid === uid && (stat.mode & 0o002) === 0 : owned(stat, uid));
 }
 
@@ -78,7 +78,7 @@ function readSkill(path, uid, name, full, external = false, expectedHash) {
 			const stat = fstatSync(fd);
 			if (!fileAllowed(stat, uid, external) || stat.dev !== before.dev || stat.ino !== before.ino || realpathSync(path) !== path) return;
 			const readBody = full || external;
-			const buffer = Buffer.alloc(Math.min(stat.size, readBody ? maxSkill : maxHeader) + 1);
+			const buffer = Buffer.alloc(Math.min(stat.size, readBody ? maxSkillBytes : maxHeader) + 1);
 			let size = 0, headerLength = 0;
 			while (size < buffer.length) {
 				const count = readSync(fd, buffer, size, Math.min(512, buffer.length - size), size);
@@ -91,7 +91,7 @@ function readSkill(path, uid, name, full, external = false, expectedHash) {
 				}
 				if (!readBody && headerLength) break;
 			}
-			if (!headerLength || (readBody && (size !== stat.size || size > maxSkill))) return;
+			if (!headerLength || (readBody && (size !== stat.size || size > maxSkillBytes))) return;
 			const after = lstatSync(path);
 			if (!fileAllowed(after, uid, external) || after.dev !== stat.dev || after.ino !== stat.ino || realpathSync(path) !== path) return;
 			const sha256 = external || expectedHash ? createHash("sha256").update(buffer.subarray(0, size)).digest("hex") : undefined;
@@ -145,7 +145,7 @@ export function readAllowedSkills(path, writableRoots) {
 			throw fail("a skill inside a writable root requires a trusted sha256 digest.");
 		}
 		const skill = readSkill(selectedPath, process.getuid(), entry.name, true, false, entry.sha256);
-		if (!skill) throw fail(entry.sha256 ? "skill could not be loaded with its trusted sha256 digest." : "skill could not be loaded.");
+		if (!skill) throw fail(`skill ${entry.name} could not be loaded${entry.sha256 ? " with its trusted sha256 digest" : ""}; SKILL.md must be readable, valid and at most ${maxSkillBytes / 1024} KiB.`);
 		skills.set(entry.name, privateManifest ? Object.freeze(skill) : skill);
 	}
 	return skills;

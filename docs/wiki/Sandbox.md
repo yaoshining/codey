@@ -119,7 +119,7 @@ codey acp --strict-bot --strict-bot-protocol=2 --sandbox=workspace-write \
 
 确认 `initialize` 的 `agentCapabilities._meta.y3BotStrict` 声明 v2 和选定的规范工作区路径。`write`、`edit`、`bash` 和每次 MCP 工具调用都需单次授权；拒绝、取消、断线或超时均不会执行待授权调用。授权不扩大 Seatbelt 权限：worker 无法联网，仍不得写入工作区外部或修改 Git 元数据及受保护的凭据文件。v1 与 v2 的会话不能混用。
 
-如需 MCP，添加 `--bot-mcp-gateway=https://gateway.example`，仅传网关源地址；`mcpServers` 只接受同源的 `/mcp` 或 `/mcp/up/<name>`。v2 的 `--allowed-skills-file` 必须为工作区外的私有文件（权限 0600）；启动后不会重新读取。
+如需 MCP，添加 `--bot-mcp-gateway=https://gateway.example`，仅传网关源地址；`mcpServers` 只接受同源的 `/mcp` 或 `/mcp/up/<name>`。v2 的 `--allowed-skills-file` 必须为工作区外的私有文件（权限 0600）；启动后不会重新读取。 单个 `SKILL.md` 及展开后的内容上限均为 128 KiB，frontmatter 仍限 8 KiB，哈希验证规则不变。
 
 
 ### Strict Bot ACP v3：完整权限档位

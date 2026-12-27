@@ -1,6 +1,6 @@
 // Run bounded tools under the fixed macOS backend, using pipes and an allowlisted environment.
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, opendirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -17,6 +17,30 @@ const resolver = pathToFileURL(join(install, "packages/coding-agent/src/experime
 const outputLimit = 1024 * 1024;
 const exec = promisify(execFile);
 const reaperSource = fileURLToPath(new URL("./reap-worker.c", import.meta.url));
+const bundledReaper = fileURLToPath(new URL("./reap-worker.release", import.meta.url));
+
+async function prepareReaper(reaper, hostDir, signal) {
+	signal?.throwIfAborted();
+	const marker = join(install, ".codey-release.json");
+	if (lstatSync(marker, { throwIfNoEntry: false })) {
+		// A versioned release includes the native helper built from the reviewed
+		// source. Do not run a replacement from PATH or silently compile on error.
+		const manifest = JSON.parse(readFileSync(marker, "utf8"));
+		const stat = lstatSync(bundledReaper);
+		if (manifest.format !== "codey-release-v1" || manifest.platform !== `darwin-${process.arch}` ||
+			!stat.isFile() || stat.size <= 0 || stat.size > 1024 * 1024 ||
+			!/^[a-f0-9]{64}$/.test(manifest.reaperSha256 ?? "")) throw new Error("Invalid bundled process cleanup helper.");
+		const contents = readFileSync(bundledReaper);
+		if (createHash("sha256").update(contents).digest("hex") !== manifest.reaperSha256) throw new Error("Bundled process cleanup helper checksum mismatch.");
+		writeFileSync(reaper, contents, { mode: 0o700, flag: "wx" });
+		return;
+	}
+	// Source installations still build the fixed helper from the trusted runtime.
+	await exec("/usr/bin/cc", ["-O2", "-Wall", "-Wextra", "-Werror", reaperSource, "-o", reaper], {
+		cwd: hostDir, env: { PATH: "/usr/bin:/bin", HOME: "/var/empty", TMPDIR: hostDir }, timeout: 30000, signal,
+	});
+}
+
 
 async function loopbackListener(server, signal) {
 	signal?.throwIfAborted();
@@ -268,9 +292,7 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 			let networkPort;
 			if (listener) {
 				const [port] = await Promise.all([loopbackListener(listener, signal),
-					exec("/usr/bin/cc", ["-O2", "-Wall", "-Wextra", "-Werror", reaperSource, "-o", reaper], {
-						cwd: hostDir, env: { PATH: "/usr/bin:/bin", HOME: "/var/empty", TMPDIR: hostDir }, timeout: 5000, signal,
-					})]);
+					prepareReaper(reaper, hostDir, signal)]);
 				networkPort = port;
 			}
 			const result = await (strictWritable || permissionCeiling === undefined ? execute : executeReadOnly)("ready", {

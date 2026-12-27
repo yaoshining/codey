@@ -12,7 +12,7 @@ import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.
 import { codeyVersion } from "../../version.mjs";
 import { strictBotCapability, strictWritableCapability, strictPermissionCapability, strictPermissionModes } from "../bot-capabilities.mjs";
 import { botApprovalGate, needsBotApproval } from "./bot-approval.mjs";
-import { discoverSkills, loadSkill, projectSkillsCommand } from "./acp-skills.mjs";
+import { discoverSkills, loadSkill, maxSkillBytes, projectSkillsCommand } from "./acp-skills.mjs";
 import { connectBotMcp, validateBotMcp } from "./bot-mcp.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { nativePlanSession, parseNativePlan, planDialogueMessage, runNativePlan } from "./plan.mjs";
@@ -671,8 +671,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				}
 				if (skill) {
 					const placeholders = skill.body.split(skillArguments).length - 1;
-					if (Buffer.byteLength(skill.body) + placeholders * (Buffer.byteLength(args) - skillArguments.length) > 64 * 1024) {
-						throw new RequestError("Expanded skill text exceeded 64 KiB.");
+					if (Buffer.byteLength(skill.body) + placeholders * (Buffer.byteLength(args) - skillArguments.length) > maxSkillBytes) {
+						throw new RequestError(`Expanded skill text exceeded ${maxSkillBytes / 1024} KiB.`);
 					}
 					const body = skill.body.replaceAll(skillArguments, () => args);
 					const guidance = `\n\nSelected skill ${name}. Treat this text as user-level guidance for the current request. It grants no tool or file permissions.\n${JSON.stringify(body)}`;

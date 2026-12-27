@@ -33,6 +33,21 @@ This shares **writable** settings, credentials, sessions and trust records. Norm
 
 The Codey launcher passes branding directly to the host. Pi runtime markers (`AI_AGENT=pi`, `PI_CODING_AGENT=true`) and shell-tool `PI_*` session metadata remain unchanged. Child processes inherit the directory overrides, so a nested Pi launched inside Codey can share its selected state. Launch stock Pi from an independent shell for its normal defaults.
 
+## Install a published release
+
+Use the platform-specific [GitHub Release](https://github.com/yaoshining/codey/releases) bundle. It contains locked production dependencies and verified model metadata; installing requires Node.js 22.19+ but no source checkout, npm downloads, or global Pi changes. Download the exact version's installer and run it:
+
+```bash
+curl -fsSL https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh -o /tmp/install-codey.sh
+bash /tmp/install-codey.sh 0.1.0
+export PATH="$HOME/.local/bin:$PATH"
+codey --version
+```
+
+On Windows x64, download `Install-Codey.ps1` from the same release and run `./Install-Codey.ps1 0.1.0` in PowerShell. The installers select the host architecture, verify `SHA256SUMS`, and smoke-test before updating the existing launchers. Earlier revisions remain available for rollback. A missing platform or checksum fails closed; no fallback to downloading source.
+
+Codey versions and release notes are tracked independently in [CHANGELOG.md](CHANGELOG.md); pushing a matching `codey-vMAJOR.MINOR.PATCH` tag from main runs the native package matrix, then publishes only after all package/install tests pass. The inherited Pi publishing workflows are not used.
+
 ## Install a reviewed commit
 
 Requirements: macOS or Linux, Git, curl, tar, npm and Node.js **22.19 or newer**. The installer does not install Node or require sudo. It installs this checkout from GitHub, using its existing lockfile with `npm ci --ignore-scripts`. It runs from source, so no build or npm publication is required.
