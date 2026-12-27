@@ -10,6 +10,7 @@ Synchronizes the embedded runtime to [Pi 1.12.0](https://github.com/earendil-wor
 
 - Update `semver` to 7.8.6 to address the upstream moderate ReDoS advisory ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)).
 - Preserve accurate Bash completion/timeout reporting when a shell exits during process setup.
+- Keep original remote files intact if cancellation occurs before a staged write commits; preserve partially staged changes during pre-commit formatting.
 - Clarify Google AI Ultra reauthentication messages and retain upstream Radius MCP login and configuration improvements.
 
 ### Changed

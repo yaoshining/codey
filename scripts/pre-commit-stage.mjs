@@ -22,7 +22,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // The folders `scripts/check.mjs` runs Biome in, the deepest first: a file is checked with the first one it is under.
-const BIOME_FOLDERS = ["apps/roam/", ""];
+const BIOME_FOLDERS = ["apps/p2/", "apps/roam/", ""];
 const BIOME_CHECK = fileURLToPath(new URL("./biome-check.mjs", import.meta.url));
 
 const command = process.argv[2];

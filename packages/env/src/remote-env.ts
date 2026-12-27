@@ -629,6 +629,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 					// write ends before `commit` and the file stays as it was.
 					for (const written of inFlight) await written;
 					if (stage) {
+						if (signal?.aborted) throw new FileError("aborted", "The operation was aborted", resolved);
 						// The daemon drops the handle at `commit`, also when the write fails.
 						committed = true;
 						await handle.request("commit");

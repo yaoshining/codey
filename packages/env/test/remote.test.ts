@@ -298,6 +298,18 @@ describe("RemoteExecutionEnv staged writes", () => {
 		expect(readFileSync(file, "utf8")).toBe(before);
 	});
 
+	it("leaves the original file unchanged when cancellation arrives during the final staged chunk", async () => {
+		const controller = new AbortController();
+		const { env, file } = staged(() => controller.abort());
+		const written = await env.writeFile(
+			"big.txt",
+			new Uint8Array(600_000),
+			withAbortSignal(controller.signal, context),
+		);
+		expect(written.ok ? "ok" : written.error.code).toBe("aborted");
+		expect(readFileSync(file, "utf8")).toBe(before);
+	});
+
 	it("writes over the open file on a daemon without stagedWrite", async () => {
 		const { env, connection } = environment();
 		const info = connection.info.bind(connection);
