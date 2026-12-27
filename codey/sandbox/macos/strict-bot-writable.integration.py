@@ -94,6 +94,7 @@ def run(binary):
                                text=True, capture_output=True, check=True, timeout=24)
         v1 = json.loads(probe.stdout)
         v2 = v1.pop("strictWritable")
+        v3 = v1.pop("strictPermissions")
         mac = sys.platform == "darwin"
         assert v1 == {"protocolVersion": 1, "platform": sys.platform, "readOnlySandbox": "supported" if mac else "unavailable",
                       "mcpIsolation": "gateway_only", "skillsIsolation": "allowlist_only",
@@ -104,6 +105,8 @@ def run(binary):
         # A busy CI host may exhaust the optional deadline; real startup below still must succeed.
         assert v2 == expected or (mac and v2 == {**expected, "status": "unavailable", "runtimeModes": [],
                                                  "reasons": ["writable_sandbox_preflight_timeout"]}), probe
+        assert v3 == {**v2, "protocolVersion": 3, "approval": "bounded_permission_modes", "permissionSemantics": "workspace_bound",
+                      "runtimeModes": ["approval-required", "auto-accept-edits", "auto", "full-access"] if v2["status"] == "supported" else []}, v3
         assert not list(home.iterdir()) and not list(workspace.iterdir())
         print("PASS: v1-compatible capability probe and v2 support")
         if not mac:
@@ -112,7 +115,7 @@ def run(binary):
             return
 
         for bad in [flags, bound[:1] + bound[2:], bound[:3] + bound[4:], bound[:4] + bound[5:],
-                    [*bound, "--sandbox=read-only"], [*bound, "--strict-bot-protocol=3"],
+                    [*bound, "--sandbox=read-only"], [*bound, "--strict-bot-protocol=4"],
                     [*bound, "--acp-plan"], [*bound, "--acp-permissions"],
                     *[[*bound, f"--bot-runtime-mode={mode}"] for mode in ("auto-accept-edits", "auto", "full-access", "bogus")],
                     *[[*bound, f"--bot-mcp-gateway={value}"] for value in (
@@ -391,6 +394,67 @@ def run(binary):
             time.sleep(2)
             assert not any((workspace / f"disconnect-{job}-late").exists() for job in ("group", "detached"))
             print("PASS: frozen Skills and no extension loading on reload; disconnect denies pending write and reaps running jobs")
+
+            # Protocol 3 keeps the same worker, skill and MCP boundaries as v2.
+            # Test the real process with each mode and ensure the fixed ceiling cannot be elevated.
+            v3_launch = [arg for arg in bound if not arg.startswith(("--strict-bot-protocol=", "--bot-runtime-mode="))]
+            v3_launch += ["--strict-bot-protocol=3", f"--bot-mcp-gateway={base}"]
+            modes = ["approval-required", "auto-accept-edits", "auto", "full-access"]
+            set_mode = "_" + key + "/setMode"
+            with Acp(binary, [*v3_launch, "--bot-runtime-mode=auto-accept-edits"], workspace, env) as client:
+                caps = client.request("initialize", protocolVersion=1)["agentCapabilities"]["_meta"]
+                assert caps[key]["modes"] == modes[:2], caps
+                assert caps["y3BotStrict"] == {**capability, "protocolVersion": 3,
+                    "approval": "bounded_permission_modes", "permissionSemantics": "workspace_bound",
+                    "workspace": str(workspace), "runtimeMode": "auto-accept-edits"}, caps
+                reply = client.request("session/new", **connected)
+                sid = reply["sessionId"]
+                assert reply["_meta"][key]["mode"] == "auto-accept-edits", reply
+                for denied_mode in ("auto", "full-access", "bogus"):
+                    assert client.request(set_mode, sessionId=sid, mode=denied_mode, succeeds=False)["code"] == -32602
+                start = len(client.seen)
+                prompt(client, sid, "write")
+                prompt(client, sid, "edit")
+                assert note.read_text() == "edited"
+                assert not any(frame.get("method") == "session/request_permission" for frame in client.seen[start:])
+                for label in ("bash", "gateway"):
+                    request = start_call(client, sid, label)
+                    client.send(decision(request[1], "reject_once"))
+                    finish_call(client, request[0])
+                assert "Tool execution denied" in WritableGateway.tool_result
+                assert client.request(set_mode, sessionId=sid, mode="approval-required")["mode"] == "approval-required"
+                loaded = client.request("session/load", sessionId=sid, **connected)
+                assert loaded["_meta"][key]["mode"] == "approval-required"
+                request = start_call(client, sid, "write")
+                client.send(decision(request[1], "reject_once"))
+                finish_call(client, request[0])
+                assert note.read_text() == "edited"
+            with Acp(binary, [*v3_launch, "--bot-runtime-mode=full-access"], workspace, env) as client:
+                caps = client.request("initialize", protocolVersion=1)["agentCapabilities"]["_meta"]
+                assert caps[key]["modes"] == modes
+                sid = client.request("session/new", **connected)["sessionId"]
+                assert client.request(set_mode, sessionId=sid, mode="auto")["mode"] == "auto"
+                start, before = len(client.seen), count()
+                prompt(client, sid, "write")
+                prompt(client, sid, "bash")
+                prompt(client, sid, "node boundary")
+                assert "NODE_BOUNDARY_OK" in WritableGateway.tool_result
+                assert not any(frame.get("method") == "session/request_permission" for frame in client.seen[start:])
+                request = start_call(client, sid, "gateway")
+                client.send(decision(request[1], "reject_once"))
+                finish_call(client, request[0])
+                assert count() == before
+                assert client.request(set_mode, sessionId=sid, mode="full-access")["mode"] == "full-access"
+                start = len(client.seen)
+                prompt(client, sid, "gateway")
+                assert count() == before + 1 and "GATEWAY_OK" in WritableGateway.tool_result
+                prompt(client, sid, "boundary")
+                assert "BOUNDARY_OK" in WritableGateway.tool_result
+                prompt(client, sid, "node boundary")
+                assert "NODE_BOUNDARY_OK" in WritableGateway.tool_result
+                assert not any(frame.get("method") == "session/request_permission" for frame in client.seen[start:])
+                assert outside.read_text() == "outside" and git.read_text() == "git"
+            print("PASS: strict v3 edit-auto, auto and full-access, downgrade, ceiling, MCP and real Seatbelt boundaries")
 
             with Acp(binary, pinned_launch, workspace, env) as client:
                 attestation(client, workspace)

@@ -11,6 +11,14 @@ const denied = () => ({
 	content: [{ type: "text", text: "Tool execution denied: no active single-use approval." }], details: undefined, isError: true,
 });
 
+// Mode grants never change the sandbox or MCP gateway. An unknown mode requires approval.
+export function needsBotApproval(mode, toolName) {
+	if (mode === "full-access") return false;
+	if (mode === "auto" && ["edit", "write", "bash"].includes(toolName)) return false;
+	if (mode === "auto-accept-edits" && ["edit", "write"].includes(toolName)) return false;
+	return true;
+}
+
 export function botApprovalGate(write, context, maxFrame) {
 	const pending = new Map();
 	const toolCallsByTurn = new WeakMap();
@@ -20,7 +28,7 @@ export function botApprovalGate(write, context, maxFrame) {
 	async function execute(tool, toolCallId, args, signal, onUpdate) {
 		const active = context();
 		if (!active || signal?.aborted) return denied();
-		const { sessionId, turn, workspace } = active;
+		const { sessionId, turn, workspace, mode } = active;
 		let toolCalls = toolCallsByTurn.get(turn);
 		if (!toolCalls) toolCallsByTurn.set(turn, toolCalls = new Set());
 		if (toolCalls.has(toolCallId)) return denied();
@@ -35,6 +43,13 @@ export function botApprovalGate(write, context, maxFrame) {
 				Object.freeze(node);
 			}
 		}
+		const execution = AbortSignal.any([turn.skills.signal, ...(signal ? [signal] : [])]);
+		if (execution.aborted) return denied();
+		if (!needsBotApproval(mode, tool.name)) {
+			const current = context();
+			if (current?.turn !== turn || current.sessionId !== sessionId || current.mode !== mode) return denied();
+			return tool.execute(toolCallId, input, execution, onUpdate);
+		}
 		const id = `codey-permission-${randomUUID()}`;
 		const kind = ({ edit: "edit", write: "edit", bash: "execute" })[tool.name] ?? "other";
 		const path = kind === "edit" ? normalizePath(input.path, { expandTilde: false }) : undefined;
@@ -44,7 +59,6 @@ export function botApprovalGate(write, context, maxFrame) {
 		};
 		const request = { id, method: "session/request_permission", params: { sessionId, toolCall, options } };
 		if (Buffer.byteLength(JSON.stringify({ jsonrpc: "2.0", ...request })) > maxFrame) return denied();
-		const execution = AbortSignal.any([turn.skills.signal, ...(signal ? [signal] : [])]);
 		const wait = AbortSignal.any([execution, AbortSignal.timeout(120_000)]);
 		const reply = await new Promise((resolve) => {
 			const cancel = () => finish(undefined);
@@ -60,7 +74,7 @@ export function botApprovalGate(write, context, maxFrame) {
 		});
 		const current = context();
 		const outcome = reply?.result?.outcome;
-		if (wait.aborted || current?.turn !== turn || current.sessionId !== sessionId ||
+		if (wait.aborted || current?.turn !== turn || current.sessionId !== sessionId || current.mode !== mode ||
 			Object.hasOwn(reply ?? {}, "error") || outcome?.outcome !== "selected" || outcome.optionId !== "allow_once") {
 			return denied();
 		}
