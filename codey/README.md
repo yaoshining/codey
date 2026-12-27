@@ -66,10 +66,17 @@ Use PowerShell with native x64 Node.js 22.19+:
 
 ```powershell
 Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/Install-Codey.ps1 -OutFile Install-Codey.ps1
-.\Install-Codey.ps1 0.1.0
+if ((Get-FileHash .\Install-Codey.ps1 -Algorithm SHA256 -ErrorAction Stop).Hash -eq '42e95725a0632bec2ff045bd3eac13b770e59f79783dc9c49fdfd0858bd7b920') {
+    Unblock-File .\Install-Codey.ps1 -ErrorAction Stop
+    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-Codey.ps1 0.1.0
+} else {
+    throw 'Release installer SHA256 mismatch.'
+}
 codey --version
 codey --pi-version
 ```
+
+The command verifies the published 0.1.0 installer SHA-256 before unblocking that file only. `RemoteSigned` applies to the new PowerShell process, not the machine or user policy. If your device is managed by an organization, follow its Group Policy. For other releases, verify the corresponding installer digest.
 
 ### Upgrade, rollback and stable links
 

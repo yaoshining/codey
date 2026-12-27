@@ -34,9 +34,16 @@ codey --pi-version
 
 ```powershell
 Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/Install-Codey.ps1 -OutFile Install-Codey.ps1
-.\Install-Codey.ps1 0.1.0
+if ((Get-FileHash .\Install-Codey.ps1 -Algorithm SHA256 -ErrorAction Stop).Hash -eq '42e95725a0632bec2ff045bd3eac13b770e59f79783dc9c49fdfd0858bd7b920') {
+    Unblock-File .\Install-Codey.ps1 -ErrorAction Stop
+    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-Codey.ps1 0.1.0
+} else {
+    throw 'Release installer SHA256 mismatch.'
+}
 codey --version
 ```
+
+先核对 0.1.0 安装脚本的 SHA-256，再仅解除该文件的下载标记；`RemoteSigned` 仅作用于新启动的 PowerShell 进程，不修改系统或用户的执行策略。如果设备由组织管理，请遵守其组策略。其他版本请核对对应发行版的脚本摘要。
 
 如果当前终端尚未刷新 PATH，重新打开 PowerShell。正式版与源码安装使用不同的安装目录，保留原版本和配置。更新或回滚时下载相应正式版本的安装脚本并指定版本号。Codey 版本独立于 Pi；Pi 自带的 `update` 并不能更新 Codey 发行版。
 
