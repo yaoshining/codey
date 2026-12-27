@@ -95,7 +95,7 @@ function build(out) {
       mkdirSync(dirname(target), { recursive: true });
       cpSync(source, target, { verbatimSymlinks: true });
     }
-    const npmArgs = ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"];
+    const npmArgs = ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", "--fetch-retries=3"];
     if (process.platform === "win32") run(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", "npm.cmd", ...npmArgs], payload);
     else run("npm", npmArgs, payload);
     run(process.execPath, ["codey/hydrate-model-data.mjs"], payload);

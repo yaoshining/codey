@@ -38,6 +38,7 @@ jobs:
         with:
           node-version: 22
           architecture: ${{ matrix.arch }}
+          cache: npm
       - name: Build and verify the relocated release archive
         shell: bash
         env:
@@ -55,6 +56,7 @@ jobs:
           set -euo pipefail
           VERSION=$(node --input-type=module -e 'import {codeyVersion} from "./codey/version.mjs"; console.log(codeyVersion)')
           ROOT=$(mktemp -d)
+          ROOT=$(cd -P "$ROOT" && pwd)
           trap 'rm -rf "$ROOT"' EXIT
           mkdir -p "$ROOT/payload" "$ROOT/home"
           tar -xzf "$RUNNER_TEMP/codey-dist/codey-$VERSION-${{ matrix.platform }}.tar.gz" -C "$ROOT/payload"
