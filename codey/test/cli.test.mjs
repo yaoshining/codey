@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { codeyVersion } from "../version.mjs";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const wrapper = join(repository, "codey/bin/codey");
@@ -67,7 +68,7 @@ if (process.argv.includes("--pi-version") || (process.argv.includes("--version")
 	process.exit(0);
 }
 if (process.argv.includes("--version") || process.argv.includes("--codey-version")) {
-	console.log("0.1.0");
+	console.log(${JSON.stringify(codeyVersion)});
 	process.exit(0);
 }
 if (process.argv.includes("rpc")) {
@@ -249,7 +250,7 @@ test("entry resolves relative and absolute symlink chains in special-character p
 	const result = spawnSync(join(links, "codey"), ["--version"], { cwd, encoding: "utf8" });
 	assert.ifError(result.error);
 	assert.equal(result.status, 0, result.stderr);
-	assert.equal(result.stdout, "0.1.0\n");
+	assert.equal(result.stdout, `${codeyVersion}\n`);
 });
 
 test("entry preserves upstream nonzero exit status", (t) => {
@@ -341,7 +342,7 @@ test("installer fetches the pinned revision, installs without lifecycle scripts 
 	});
 	assert.ifError(zsh.error);
 	assert.equal(zsh.status, 0, zsh.stderr);
-	assert.equal(zsh.stdout, `${join(binDir, "codey")}\n0.1.0\n`);
+	assert.equal(zsh.stdout, `${join(binDir, "codey")}\n${codeyVersion}\n`);
 });
 
 test("reinstalling a verified revision does not fetch, reinstall or duplicate shell configuration", (t) => {
@@ -396,7 +397,7 @@ test("failed dependency installation preserves the prior working entry and remov
 	assert.deepEqual(readdirSync(installDir), [revision]);
 	const version = spawnSync(join(binDir, "codey"), ["--version"], { cwd, env: environment, encoding: "utf8" });
 	assert.equal(version.status, 0, version.stderr);
-	assert.equal(version.stdout, "0.1.0\n");
+	assert.equal(version.stdout, `${codeyVersion}\n`);
 });
 
 test("installer refuses an unrelated command before fetching or running npm", (t) => {
@@ -471,7 +472,7 @@ test("Bash installation updates its active login profile and interactive rc", (t
 		);
 		assert.ifError(bash.error);
 		assert.equal(bash.status, 0, bash.stderr);
-		assert.equal(bash.stdout, `${join(binDir, "codey")}\n0.1.0\n`);
+		assert.equal(bash.stdout, `${join(binDir, "codey")}\n${codeyVersion}\n`);
 	}
 });
 

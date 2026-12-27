@@ -4,20 +4,20 @@
 
 ## 安装正式版本（推荐）
 
-从 [GitHub 最新正式发布](https://github.com/yaoshining/codey/releases/latest) 下载对应系统和架构的版本包。Codey 0.1.0 支持 macOS、Linux 的 arm64/x64，以及 Windows x64。先准备与系统架构一致的 Node.js 22.19 或更新版本。安装器验证 SHA-256 校验和并进行实际安装检查，无需 sudo、Git、下载源码或运行 npm install。
+从 [GitHub 最新正式发布](https://github.com/yaoshining/codey/releases/latest) 下载对应系统和架构的版本包。Codey 0.1.1 基于 Pi 1.12.0，支持 macOS、Linux 的 arm64/x64，以及 Windows x64。先准备与系统架构一致的 Node.js 22.19 或更新版本。安装器验证 SHA-256 校验和并进行实际安装检查，无需 sudo、Git、下载源码或运行 npm install。
 
 ### macOS / Linux
 
 使用 curl：
 
 ```bash
-curl -fL --retry 3 https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh -o install-codey.sh && bash install-codey.sh 0.1.0
+curl -fL --retry 3 https://github.com/yaoshining/codey/releases/download/codey-v0.1.1/install-release.sh -o install-codey.sh && bash install-codey.sh 0.1.1
 ```
 
 或使用 wget 下载脚本：
 
 ```bash
-wget -O install-codey.sh https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh && bash install-codey.sh 0.1.0
+wget -O install-codey.sh https://github.com/yaoshining/codey/releases/download/codey-v0.1.1/install-release.sh && bash install-codey.sh 0.1.1
 ```
 
 当前 Unix 安装脚本内部仍使用 curl 下载校验清单和运行包，因此选择 wget 时也需要系统安装 curl。安装完成后执行：
@@ -33,17 +33,17 @@ codey --pi-version
 在 PowerShell 中运行：
 
 ```powershell
-Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/Install-Codey.ps1 -OutFile Install-Codey.ps1
+Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.1.1/Install-Codey.ps1 -OutFile Install-Codey.ps1
 if ((Get-FileHash .\Install-Codey.ps1 -Algorithm SHA256 -ErrorAction Stop).Hash -eq '42e95725a0632bec2ff045bd3eac13b770e59f79783dc9c49fdfd0858bd7b920') {
     Unblock-File .\Install-Codey.ps1 -ErrorAction Stop
-    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-Codey.ps1 0.1.0
+    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-Codey.ps1 0.1.1
 } else {
     throw 'Release installer SHA256 mismatch.'
 }
 codey --version
 ```
 
-先核对 0.1.0 安装脚本的 SHA-256，再仅解除该文件的下载标记；`RemoteSigned` 仅作用于新启动的 PowerShell 进程，不修改系统或用户的执行策略。如果设备由组织管理，请遵守其组策略。其他版本请核对对应发行版的脚本摘要。
+先核对 0.1.1 安装脚本的 SHA-256，再仅解除该文件的下载标记；`RemoteSigned` 仅作用于新启动的 PowerShell 进程，不修改系统或用户的执行策略。如果设备由组织管理，请遵守其组策略。其他版本请核对对应发行版的脚本摘要。
 
 如果当前终端尚未刷新 PATH，重新打开 PowerShell。正式版与源码安装使用不同的安装目录，保留原版本和配置。更新或回滚时下载相应正式版本的安装脚本并指定版本号。Codey 版本独立于 Pi；Pi 自带的 `update` 并不能更新 Codey 发行版。
 

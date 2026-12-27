@@ -35,20 +35,20 @@ The Codey launcher passes branding directly to the host. Pi runtime markers (`AI
 
 ## Install a published release
 
-Use the [latest GitHub Release](https://github.com/yaoshining/codey/releases/latest). Codey 0.1.0 packages support macOS arm64/x64, Linux arm64/x64 and native Windows x64, with locked production dependencies and verified model metadata. Installation requires Node.js 22.19+ for the native architecture and standard archive/checksum tools; it does not download Git source, run npm install, require sudo, or modify a global Pi installation.
+Use the [latest GitHub Release](https://github.com/yaoshining/codey/releases/latest). Codey 0.1.1 packages support macOS arm64/x64, Linux arm64/x64 and native Windows x64, with locked production dependencies and verified model metadata. Installation requires Node.js 22.19+ for the native architecture and standard archive/checksum tools; it does not download Git source, run npm install, require sudo, or modify a global Pi installation.
 
 ### macOS and Linux
 
 With curl:
 
 ```bash
-curl -fL --retry 3 https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh -o install-codey.sh && bash install-codey.sh 0.1.0
+curl -fL --retry 3 https://github.com/yaoshining/codey/releases/download/codey-v0.1.1/install-release.sh -o install-codey.sh && bash install-codey.sh 0.1.1
 ```
 
 With wget:
 
 ```bash
-wget -O install-codey.sh https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/install-release.sh && bash install-codey.sh 0.1.0
+wget -O install-codey.sh https://github.com/yaoshining/codey/releases/download/codey-v0.1.1/install-release.sh && bash install-codey.sh 0.1.1
 ```
 
 The Unix release script itself uses curl for the manifest and runtime archive; wget is an alternative for fetching the installer. No Git or npm is required to install a released bundle. To use the current shell:
@@ -65,10 +65,10 @@ codey acp --probe-bot-capabilities
 Use PowerShell with native x64 Node.js 22.19+:
 
 ```powershell
-Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.1.0/Install-Codey.ps1 -OutFile Install-Codey.ps1
+Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.1.1/Install-Codey.ps1 -OutFile Install-Codey.ps1
 if ((Get-FileHash .\Install-Codey.ps1 -Algorithm SHA256 -ErrorAction Stop).Hash -eq '42e95725a0632bec2ff045bd3eac13b770e59f79783dc9c49fdfd0858bd7b920') {
     Unblock-File .\Install-Codey.ps1 -ErrorAction Stop
-    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-Codey.ps1 0.1.0
+    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-Codey.ps1 0.1.1
 } else {
     throw 'Release installer SHA256 mismatch.'
 }
@@ -76,7 +76,7 @@ codey --version
 codey --pi-version
 ```
 
-The command verifies the published 0.1.0 installer SHA-256 before unblocking that file only. `RemoteSigned` applies to the new PowerShell process, not the machine or user policy. If your device is managed by an organization, follow its Group Policy. For other releases, verify the corresponding installer digest.
+The command verifies the published 0.1.1 installer SHA-256 before unblocking that file only. `RemoteSigned` applies to the new PowerShell process, not the machine or user policy. If your device is managed by an organization, follow its Group Policy. For other releases, verify the corresponding installer digest.
 
 ### Upgrade, rollback and stable links
 
@@ -90,7 +90,7 @@ Use these stable links on websites:
 - [Latest Unix installer](https://github.com/yaoshining/codey/releases/latest/download/install-release.sh)
 - [Latest Windows installer](https://github.com/yaoshining/codey/releases/latest/download/Install-Codey.ps1)
 
-The 0.1.0 scripts require an explicit version argument. For a version-independent website command, resolve the official latest release link to a validated `codey-vMAJOR.MINOR.PATCH` tag and use that tag for both the installer URL and version argument. The [latest release API](https://api.github.com/repos/yaoshining/codey/releases/latest) also provides the tag and assets, subject to GitHub API rate limits. Do not create or move a Git tag named `latest`. For example, this Unix command resolves the version once and uses the same pinned release for both downloads, so it remains valid after new releases:
+The 0.1.1 scripts require an explicit version argument. For a version-independent website command, resolve the official latest release link to a validated `codey-vMAJOR.MINOR.PATCH` tag and use that tag for both the installer URL and version argument. The [latest release API](https://api.github.com/repos/yaoshining/codey/releases/latest) also provides the tag and assets, subject to GitHub API rate limits. Do not create or move a Git tag named `latest`. For example, this Unix command resolves the version once and uses the same pinned release for both downloads, so it remains valid after new releases:
 
 ```bash
 VERSION="$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/yaoshining/codey/releases/latest | node -e 'const u=new URL(require("node:fs").readFileSync(0,"utf8")); const m=/^[/]yaoshining[/]codey[/]releases[/]tag[/]codey-v([0-9]+[.][0-9]+[.][0-9]+)$/.exec(u.pathname); if (u.origin!=="https://github.com" || !m) process.exit(1); console.log(m[1])')" &&
@@ -100,9 +100,9 @@ bash install-codey.sh "$VERSION"
 
 Codey versions and release notes are tracked in [CHANGELOG.md](CHANGELOG.md). A matching `codey-vMAJOR.MINOR.PATCH` tag from main triggers the native package matrix and publishes only after package and installation tests pass.
 
-### What's new in 0.1.0
+### What's new in 0.1.1
 
-The release adds independent Codey/Pi versions, published runtime archives, native macOS process cleanup, Y3 strict Bot ACP v3 permission modes, and the 128 KiB limit for pinned and expanded Bot Skills. See the [strict Bot ACP contracts](sandbox/macos/README.md) and [full changelog](CHANGELOG.md). Ordinary ACP and RPC remain compatible. macOS strict Bot isolation is not available on Windows or Linux, and Y3 must implement the matching protocol and skill limit to expose the new options.
+Codey 0.1.1 synchronizes Pi 1.12.0, including the semver security fix, Bash process timing and provider login/MCP improvements. It retains independent Codey/Pi versions, published runtime archives, native macOS process cleanup, Y3 strict Bot ACP v3 permission modes, and the 128 KiB limit for pinned and expanded Bot Skills. See the [strict Bot ACP contracts](sandbox/macos/README.md) and [full changelog](CHANGELOG.md). Ordinary ACP and RPC remain compatible. macOS strict Bot isolation is not available on Windows or Linux, and Y3 must implement the matching protocol and skill limit to expose the new options.
 
 ## Install a reviewed commit
 

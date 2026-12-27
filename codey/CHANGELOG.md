@@ -2,6 +2,22 @@
 
 Codey has its own [Semantic Versioning](https://semver.org/) independently of the embedded Pi runtime. `codey --version` displays the Codey version; `codey --pi-version` displays the pinned Pi version. Releases use `codey-vMAJOR.MINOR.PATCH` tags. Increment PATCH for compatible fixes, MINOR for meaningful new capabilities (including incompatible changes while 0.x), and MAJOR for stable breaking changes. Update `codey/version.mjs` and this changelog together before tagging. Never overwrite a released tag or asset.
 
+## 0.1.1
+
+Synchronizes the embedded runtime to [Pi 1.12.0](https://github.com/earendil-works/pi/releases/tag/v1.12.0) (upstream commit `145f6b3`). The Codey version, settings, sessions and strict Bot protocols remain independent.
+
+### Fixed
+
+- Update `semver` to 7.8.6 to address the upstream moderate ReDoS advisory ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)).
+- Preserve accurate Bash completion/timeout reporting when a shell exits during process setup.
+- Keep original remote files intact if cancellation occurs before a staged write commits; preserve partially staged changes during pre-commit formatting.
+- Clarify Google AI Ultra reauthentication messages and retain upstream Radius MCP login and configuration improvements.
+
+### Changed
+
+- Synchronize published Pi runtime packages and model metadata, retaining Codey's ACP v3, 128 KiB Skills, workspace trust, `.codey/` configuration, MCP, review and versioned release installers. Existing desktop app sources remain unchanged; upstream Chord internals follow the released runtime.
+- Keep version-pinned platform packages, checksum manifests and installation compatibility; no automatic user-data migration.
+
 ## 0.1.0
 
 First published Codey release. Based on Pi 1.11.0.
