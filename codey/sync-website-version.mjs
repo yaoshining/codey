@@ -1,5 +1,6 @@
 // Synchronize the published, immutable Codey release manifest to the static website.
 import { pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
 
 const source = "/repos/yaoshining/codey";
 const target = "/repos/yaoshining/codey-website/contents/public/version.json";
@@ -36,6 +37,56 @@ export function manifestFromRelease(release, codeyVersion, piVersion) {
   return { version: codeyVersion, piVersion, tag, publishedAt: release.published_at };
 }
 
+// Preserve all released sections, excluding only the authoring preamble.
+function parseReleaseSections(content, latest) {
+  if (typeof content !== "string" || Buffer.byteLength(content, "utf8") > 750_000) {
+    throw new Error("Invalid or oversized release changelog");
+  }
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const versions = [];
+  const starts = [];
+  let fence;
+  for (let i = 0; i < lines.length; i++) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (marker) {
+      const symbol = marker[1][0];
+      if (!fence) fence = { symbol, length: marker[1].length };
+      else if (symbol === fence.symbol && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
+      continue;
+    }
+    if (fence) continue;
+    const heading = /^ {0,3}##[ \t]+(.+?)\s*$/.exec(lines[i]);
+    if (!heading) continue;
+    const version = heading[1];
+    if (!stable.test(version) || (versions.length && compareVersions(versions.at(-1), version) <= 0)) {
+      throw new Error("Changelog must contain unique, descending stable releases");
+    }
+    versions.push(version);
+    starts.push(i);
+  }
+  if (fence || versions[0] !== latest || !versions.length) {
+    throw new Error("Release tag has no matching latest changelog");
+  }
+  for (let i = 0; i < starts.length; i++) {
+    if (!lines.slice(starts[i] + 1, starts[i + 1]).join("\n").trim()) {
+      throw new Error("Empty release changelog entry: " + versions[i]);
+    }
+  }
+  const markdown = lines.slice(starts[0]).join("\n").trimEnd() + "\n";
+  const latestNotes = lines.slice(starts[0] + 1, starts[1]).join("\n").trim() + "\n";
+  return { markdown, versions, latestNotes };
+}
+
+export function releaseChangelog(content, latest) {
+  const { markdown, versions } = parseReleaseSections(content, latest);
+  const sha256 = createHash("sha256").update(markdown, "utf8").digest("hex");
+  return { markdown, sha256, versions };
+}
+
+export function latestReleaseNotes(content, latest) {
+  return parseReleaseSections(content, latest).latestNotes;
+}
+
 function decodeContent(file) {
   if (file.type !== "file" || file.encoding !== "base64" || typeof file.content !== "string") {
     throw new Error("Invalid GitHub file response");
@@ -50,12 +101,19 @@ function validateManifest(value) {
       typeof value.publishedAt !== "string" || !Number.isFinite(Date.parse(value.publishedAt))) {
     throw new Error("Invalid website version manifest");
   }
+  if (value.changelog !== undefined) {
+    const parsed = releaseChangelog(value.changelog?.markdown, value.version);
+    if (JSON.stringify(parsed.versions) !== JSON.stringify(value.changelog.versions) ||
+        parsed.sha256 !== value.changelog.sha256 || parsed.markdown !== value.changelog.markdown) {
+      throw new Error("Website changelog integrity mismatch");
+    }
+  }
   return value;
 }
 
 function sameManifest(a, b) {
   return a.version === b.version && a.piVersion === b.piVersion && a.tag === b.tag &&
-    a.publishedAt === b.publishedAt;
+    a.publishedAt === b.publishedAt && a.changelog?.sha256 === b.changelog?.sha256;
 }
 
 /** Read the *current* latest release, never the triggering tag or an untrusted payload. */
@@ -72,13 +130,12 @@ export async function readLatest(request) {
   ]);
   const version = /^export const codeyVersion = "([0-9.]+)";\s*$/.exec(decodeContent(versionFile))?.[1];
   const piVersion = JSON.parse(decodeContent(piFile)).version;
-  if (!version || !decodeContent(notesFile).split(/\r?\n/).includes(`## ${version}`)) {
-    throw new Error("Release tag has no matching version and changelog");
-  }
-  return manifestFromRelease(release, version, piVersion);
+  if (!version) throw new Error("Release tag has no matching version");
+  return { ...manifestFromRelease(release, version, piVersion),
+    changelog: releaseChangelog(decodeContent(notesFile), version) };
 }
 
-/** Update only the manifest, with optimistic SHA protection and no regression. */
+/** Update version and all release notes atomically in one manifest commit. */
 export async function syncWebsite(sourceRequest, websiteRequest) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const manifest = await readLatest(sourceRequest);
@@ -86,6 +143,12 @@ export async function syncWebsite(sourceRequest, websiteRequest) {
     const previous = validateManifest(JSON.parse(decodeContent(file)));
     const order = compareVersions(manifest.version, previous.version);
     if (order < 0) throw new Error("Refusing to regress the website version");
+    if (previous.changelog && !previous.changelog.versions.every((version) => manifest.changelog.versions.includes(version))) {
+      throw new Error("Refusing to remove published changelog history");
+    }
+    if (order === 0 && previous.changelog && previous.changelog.sha256 !== manifest.changelog.sha256) {
+      throw new Error("Refusing to change notes for the existing immutable release");
+    }
     if (sameManifest(manifest, previous)) return { manifest, changed: false };
     if (typeof file.sha !== "string" || !/^[a-f0-9]{40}$/.test(file.sha)) throw new Error("Missing website blob SHA");
     try {
@@ -136,7 +199,15 @@ async function verifyDeployment(manifest) {
         if (page.ok) {
           const html = await page.text();
           if (html.includes(`data-codey-version="${manifest.version}"`) &&
-              html.includes(`/releases/download/${manifest.tag}/install-release.sh`)) return;
+              html.includes(`/releases/download/${manifest.tag}/install-release.sh`)) {
+            const notes = await fetch(`${site}/releases/`, { signal: AbortSignal.timeout(15_000), redirect: "error" });
+            if (notes.ok) {
+              const notesHtml = await notes.text();
+              if (notesHtml.includes(`data-changelog-sha256="${manifest.changelog.sha256}"`) &&
+                  notesHtml.includes(`data-changelog-version="${manifest.version}"`) &&
+                  manifest.changelog.versions.every((v) => notesHtml.includes(`data-release-note="${v}"`))) return;
+            }
+          }
         }
       }
     } catch {
@@ -156,9 +227,9 @@ async function main() {
   const token = process.env.CODEY_WEBSITE_SYNC_TOKEN;
   if (!token) throw new Error("Set the repository-scoped CODEY_WEBSITE_SYNC_TOKEN secret before syncing");
   const { manifest, changed } = await syncWebsite(sourceRequest, githubRequest(token));
-  console.log(`Website manifest ${changed ? "updated" : "already current"}: ${manifest.tag}`);
+  console.log(`Website version and changelog ${changed ? "updated" : "already current"}: ${manifest.tag}`);
   await verifyDeployment(manifest);
-  console.log(`Verified EdgeOne production version and no-store: ${manifest.version}`);
+  console.log(`Verified EdgeOne production version, changelog, and no-store: ${manifest.version}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
