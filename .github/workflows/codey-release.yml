@@ -7,6 +7,11 @@ on:
   push:
     tags: ['codey-v*.*.*']
   workflow_dispatch:
+    inputs:
+      sync_website_only:
+        description: Sync the current published release to the website without building packages
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,8 +21,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  package:
+  website-sync-test:
     if: github.repository == 'yaoshining/codey'
+    name: Website manifest sync tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - run: node --test codey/test/sync-website-version.test.mjs
+
+  package:
+    if: github.repository == 'yaoshining/codey' && !(github.event_name == 'workflow_dispatch' && inputs.sync_website_only)
     name: package (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -113,7 +132,7 @@ jobs:
 
   publish:
     if: github.repository == 'yaoshining/codey' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/codey-v')
-    needs: package
+    needs: [package, website-sync-test]
     concurrency:
       group: codey-release-publish
       cancel-in-progress: false
@@ -155,3 +174,34 @@ jobs:
           gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft,isPrerelease > published-releases.json
           node --input-type=module -e 'import fs from "node:fs"; const current=process.argv[1].split(".").map(Number); const releases=JSON.parse(fs.readFileSync("published-releases.json","utf8")); for(const r of releases){if(r.isDraft||r.isPrerelease||!/^codey-v[0-9]+\.[0-9]+\.[0-9]+$/.test(r.tagName)) continue; const previous=r.tagName.slice(7).split(".").map(Number); const i=current.findIndex((v,i)=>v!==previous[i]); if(i===-1||previous[i]>current[i]) throw Error("Codey release versions must increase: "+r.tagName);}' "$VERSION"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Codey $VERSION" --notes-file release-notes.md dist/*
+
+
+  sync-website:
+    # Publish uses GITHUB_TOKEN; its release event must not be relied on to start another workflow.
+    if: >-
+      ${{ always() && github.repository == 'yaoshining/codey' &&
+          needs.website-sync-test.result == 'success' &&
+          (needs.publish.result == 'success' ||
+           (github.event_name == 'workflow_dispatch' && inputs.sync_website_only &&
+            github.ref == 'refs/heads/main')) }}
+    needs: [publish, website-sync-test]
+    name: Sync and verify production website
+    concurrency:
+      group: codey-website-version-sync
+      cancel-in-progress: false
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - name: Sync the latest complete release; wait for EdgeOne auto-deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODEY_WEBSITE_SYNC_TOKEN: ${{ secrets.CODEY_WEBSITE_SYNC_TOKEN }}
+        run: node codey/sync-website-version.mjs
