@@ -6,7 +6,6 @@ const target = "/repos/yaoshining/codey-website/contents/public/version.json";
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const platforms = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"];
 const site = "https://codey.softeehub.com";
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function compareVersions(a, b) {
   if (!stable.test(a) || !stable.test(b)) throw new Error("Not a stable semantic version");
@@ -143,7 +142,7 @@ async function verifyDeployment(manifest) {
     } catch {
       // Deployment may still be progressing; only an exact public match succeeds.
     }
-    if (attempt !== 29) await sleep(10_000);
+    if (attempt !== 29) await new Promise((resolve) => setTimeout(resolve, 10_000));
   }
   throw new Error("EdgeOne production deployment not yet verified; retry website sync after checking build status");
 }
