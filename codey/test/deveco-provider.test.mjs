@@ -9,117 +9,164 @@ import test from "node:test";
 import {
 	configuredDevecoProvider, createDevecoOAuth, createDevecoProvider, parseDevecoProfile, normalizeDevecoRequest,
 } from "../extensions/deveco-provider.mjs";
+import { codeyVersion } from "../version.mjs";
 
 const config = {
-	clientId: "registered-codey-test",
-	scope: "openid offline_access approved-model-scope",
-	authorizationEndpoint: "https://oauth-login.cloud.huawei.com/oauth2/v3/authorize",
-	tokenEndpoint: "https://oauth-login.cloud.huawei.com/oauth2/v3/token",
-	redirectUri: "http://127.0.0.1:19491/codey/deveco",
+	loginBaseUrl: "https://oauth-login.cloud.huawei.com",
 	modelBaseUrl: "https://approved-models.huawei.com/v1",
+	catalogFormat: "openai",
 	models: [{
 		id: "authorized-model", name: "Authorized test model", reasoning: false, input: ["text"],
 		contextWindow: 8192, maxTokens: 1024, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
 	}],
 };
 const profile = parseDevecoProfile(JSON.stringify(config));
-const tokenResponse = (overrides = {}) => Response.json({
-	access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600, token_type: "Bearer", ...overrides,
+const syntheticJwt = "e30." + Buffer.from(JSON.stringify({ userId: "synthetic-user", userName: "Synthetic User", exp: 4102444800 })).toString("base64url") + ".signature";
+const jwtCheckResponse = (overrides = {}) => Response.json({
+	status: true, userInfo: { accessToken: "synthetic-access", refreshToken: "synthetic-refresh", nationalCode: "CN", realName: true, ...overrides },
 });
 const saved = {
-	type: "oauth", access: "synthetic-access", refresh: "synthetic-refresh", expires: Date.now() + 3600000,
+	type: "oauth", access: "synthetic-access", refresh: syntheticJwt, expires: Date.now() + 3600000,
 	devecoBinding: profile.binding, devecoLoginId: "synthetic-login",
 };
 const signal = new AbortController().signal;
 
+test("default profile targets the real DevEco gateway with the catalog version query", () => {
+	const defaults = parseDevecoProfile(JSON.stringify({
+		models: [{ ...config.models[0], id: "DeepSeek-V4.1-Flash-1214", reasoning: true, contextWindow: 1000000, maxTokens: 131072 }],
+	}));
+	assert.equal(defaults.loginBaseUrl, "https://cn.devecostudio.huawei.com");
+	assert.equal(defaults.modelBaseUrl, "https://cn.devecostudio.huawei.com/sse/codeGenie/maas/v2");
+	assert.equal(defaults.catalogEndpoint, `https://cn.devecostudio.huawei.com/codeGenie/modelConfig?localVersion=0&pluginVersion=CLI.${codeyVersion}`);
+	assert.equal(defaults.queueEndpoint, "https://cn.devecostudio.huawei.com/sse/codeGenie/exitSessionQueue");
+	assert.equal(defaults.catalogFormat, "deveco-model-config");
+	assert.equal(defaults.appId, "1008");
+});
+
 test("DevEco provider is disabled without independently approved configuration", () => {
 	assert.equal(configuredDevecoProvider({}), undefined);
-	assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, scope: "openid profile" })), /model access/);
 	for (const base of ["https://huawei.com.evil.test/v1", "http://approved-models.huawei.com/v1", "https://user@approved-models.huawei.com/v1", "https://approved-models.huawei.com/v1?secret=1"]) {
 		assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, modelBaseUrl: base })), /Huawei service URL/);
 	}
-	assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, redirectUri: "https://evil.test/callback" })), /loopback/);
+	assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, loginBaseUrl: "https://evil.test" })), /Huawei service URL/);
+	assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, appId: "not valid!" })), /application ID/);
+	assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, callbackPorts: [] })), /callback ports/);
+	assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, catalogFormat: "weird" })), /catalog protocol/);
 	assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, models: [] })), /capability/);
 });
 
-function mockInteraction(transformState = (state) => state, transformUri = (uri) => uri) {
-	let resolve;
-	let uri;
+// A browser callback that hits the real loopback server the login flow starts.
+function loopbackInteraction() {
 	let authUrl;
-	const wait = new Promise((r) => { resolve = r; });
 	return {
 		signal,
 		get authUrl() { return authUrl; },
-		async catchRedirect({ accepts }) {
-			uri = accepts.uri;
-			return { uri, wait: () => wait };
-		},
 		notify(event) {
 			const url = new URL(event.url);
 			authUrl = url;
-			const callback = new URL(transformUri(uri));
-			callback.searchParams.set("state", transformState(url.searchParams.get("state")));
-			callback.searchParams.set("code", "mock-authorization-code");
-			resolve(callback.href);
+			const callback = new URL(`http://127.0.0.1:${url.searchParams.get("port")}/callback`);
+			callback.searchParams.set("code", url.searchParams.get("code"));
+			callback.searchParams.set("tempToken", "mock-temp-token");
+			callback.searchParams.set("siteId", "1");
+			void fetch(callback.href);
 		},
 		prompt() { return new Promise(() => {}); },
 	};
 }
 
-test("OAuth login uses independent application, state and PKCE; saves only app-bound credentials", async () => {
+// A manual paste that bypasses the loopback server (e.g. over SSH).
+function manualInteraction({ wrongCode = false, quit, siteId = "1" } = {}) {
+	let authUrl;
+	let pasted;
+	return {
+		signal,
+		get authUrl() { return authUrl; },
+		notify(event) {
+			const url = new URL(event.url);
+			authUrl = url;
+			const callback = new URL(`http://127.0.0.1:${url.searchParams.get("port")}/callback`);
+			callback.searchParams.set("code", wrongCode ? "wrong-secret" : url.searchParams.get("code"));
+			if (quit) callback.searchParams.set("quit", quit);
+			callback.searchParams.set("tempToken", "mock-temp-token");
+			callback.searchParams.set("siteId", siteId);
+			pasted = callback.href;
+		},
+		prompt({ type }) {
+			if (type === "manual_code") return Promise.resolve(pasted);
+			return new Promise(() => {});
+		},
+	};
+}
+
+test("login exchanges tempToken -> JWT -> jwToken/check and stores the gateway credential", async () => {
 	const calls = [];
-	const interaction = mockInteraction();
+	const interaction = loopbackInteraction();
 	const oauth = createDevecoOAuth(profile, async (url, options) => {
 		calls.push([url, options]);
-		return tokenResponse();
+		if (url.includes("/temptoken/check")) {
+			const params = new URL(url).searchParams;
+			assert.equal(params.get("tempToken"), "mock-temp-token");
+			assert.equal(params.get("site"), "CN");
+			assert.equal(params.get("version"), "1.0.0");
+			assert.equal(params.get("appid"), "1008");
+			assert.equal(options.redirect, "error");
+			return new Response(syntheticJwt, { status: 200 });
+		}
+		if (url.includes("/jwToken/check")) {
+			assert.equal(options.headers.jwtToken, syntheticJwt);
+			assert.equal(options.headers.refresh, "false");
+			return jwtCheckResponse();
+		}
+		throw new Error("unexpected " + url);
 	});
 	const credential = await oauth.login(interaction);
-	assert.equal(interaction.authUrl.searchParams.get("client_id"), config.clientId);
-	assert.equal(interaction.authUrl.searchParams.get("redirect_uri"), config.redirectUri);
-	assert.equal(interaction.authUrl.searchParams.get("scope"), profile.scope);
-	assert.equal(interaction.authUrl.searchParams.get("code_challenge_method"), "S256");
-	assert.ok(interaction.authUrl.searchParams.get("state"));
-	assert.equal(calls.length, 1);
-	assert.equal(calls[0][0], config.tokenEndpoint);
-	assert.equal(calls[0][1].redirect, "error");
-	assert.equal(calls[0][1].body.get("grant_type"), "authorization_code");
-	assert.equal(calls[0][1].body.get("code"), "mock-authorization-code");
-	assert.ok(calls[0][1].body.get("code_verifier"));
+	assert.equal(interaction.authUrl.searchParams.get("appid"), "1008");
+	assert.ok(Number(interaction.authUrl.searchParams.get("port")) > 0);
+	assert.match(interaction.authUrl.searchParams.get("code"), /^[0-9a-f]{32}$/);
+	assert.equal(calls.length, 2);
+	assert.equal(credential.access, "synthetic-access");
+	assert.equal(credential.refresh, syntheticJwt);
 	assert.equal(credential.devecoBinding, profile.binding);
-	assert.ok(credential.devecoLoginId);
+	assert.equal(credential.devecoLoginId, "synthetic-user");
+	assert.equal(credential.devecoIsRealName, true);
 	assert.deepEqual(await oauth.toAuth(credential), { apiKey: "synthetic-access", baseUrl: profile.modelBaseUrl });
 });
 
-test("OAuth rejects wrong state before token exchange, refuses another app/gateway and redacts failures", async () => {
+test("manual paste validates the callback and reports cancellation and region refusals", async () => {
 	let called = 0;
-	const oauth = createDevecoOAuth(profile, async () => {
-		called++;
-		return Response.json({ leaked: "never-print-this" }, { status: 403 });
-	});
-	await assert.rejects(oauth.login(mockInteraction(() => "wrong-state")), /State mismatch/);
+	const oauth = createDevecoOAuth(profile, async () => { called++; return jwtCheckResponse(); });
+	await assert.rejects(oauth.login(manualInteraction({ wrongCode: true })), /callback mismatch/);
 	assert.equal(called, 0);
-	await assert.rejects(oauth.login(mockInteraction(undefined, () => "https://untrusted.test/callback")), /callback URI mismatch/);
+	await assert.rejects(oauth.login(manualInteraction({ quit: "true" })), /cancelled/);
 	assert.equal(called, 0);
-	await assert.rejects(oauth.refresh({ ...saved, devecoBinding: "different" }, signal), /do not belong/);
+	await assert.rejects(oauth.login(manualInteraction({ quit: "access_denied" })), /denied/);
 	assert.equal(called, 0);
-	await assert.rejects(oauth.refresh(saved, signal), (error) =>
-		/HTTP 403/.test(error.message) && !error.message.includes("never-print-this"));
-	assert.equal(called, 1);
+	await assert.rejects(oauth.login(manualInteraction({ siteId: "2" })), /China-region/);
+	assert.equal(called, 0);
 });
 
-test("refresh keeps login-scoped catalog binding, handles rotated token", async () => {
+test("refresh exchanges the stored JWT and preserves the login-scoped binding", async () => {
 	const oauth = createDevecoOAuth(profile, async (url, options) => {
-		assert.equal(url, config.tokenEndpoint);
-		assert.equal(options.body.get("grant_type"), "refresh_token");
-		assert.equal(options.body.get("refresh_token"), saved.refresh);
-		return tokenResponse({ refresh_token: "rotated-refresh", access_token: "new-access" });
+		assert.ok(url.includes("/jwToken/check"));
+		assert.equal(options.headers.jwtToken, syntheticJwt);
+		assert.equal(options.headers.refresh, "true");
+		return jwtCheckResponse({ accessToken: "new-access", refreshToken: "rotated-refresh" });
 	});
 	const renewed = await oauth.refresh(saved, signal);
-	assert.equal(renewed.refresh, "rotated-refresh");
 	assert.equal(renewed.access, "new-access");
+	assert.equal(renewed.refresh, syntheticJwt);
+	assert.equal(renewed.devecoRefreshToken, "rotated-refresh");
 	assert.equal(renewed.devecoLoginId, saved.devecoLoginId);
-	const restricted = createDevecoOAuth(profile, async () => tokenResponse({ scope: "openid" }));
-	await assert.rejects(restricted.refresh(saved, signal), /did not grant all requested scopes/);
+	let called = 0;
+	const strict = createDevecoOAuth(profile, async () => { called++; return jwtCheckResponse(); });
+	await assert.rejects(strict.refresh({ ...saved, devecoBinding: "different" }, signal), /do not belong/);
+	assert.equal(called, 0);
+});
+
+test("toAuth refuses an account that has not completed HUAWEI real-name verification", async () => {
+	const oauth = createDevecoOAuth(profile);
+	await assert.rejects(oauth.toAuth({ ...saved, devecoIsRealName: false }), /real-name/);
+	assert.deepEqual(await oauth.toAuth(saved), { apiKey: "synthetic-access", baseUrl: profile.modelBaseUrl });
 });
 
 test("model discovery uses only authorized metadata, preserves login-scoped offline cache and exact origin", async () => {
@@ -313,8 +360,11 @@ test("native DevEco catalog maps nested wire capabilities without enabling unkno
 test("native DevEco rejects bad or unauthorized catalogs instead of inventing models", async () => {
 	const context = { credential: gatewayCredential, signal, allowNetwork: true,
 		async publish({ update }) { update?.(); return true; } };
-	const forbidden = createDevecoProvider(gatewayProfile, async () => Response.json({ private: "secret" }, { status: 403 }));
-	await assert.rejects(forbidden.refreshModels(context), (error) => /403/.test(error.message) && !error.message.includes("secret"));
+	const forbidden = createDevecoProvider(gatewayProfile, async () => Response.json({
+		error: { type: "permission_error", code: "insufficient_scope", message: "secret" },
+	}, { status: 403 }));
+	await assert.rejects(forbidden.refreshModels(context), (error) =>
+		/HTTP 403, business insufficient_scope, permission_error/.test(error.message) && !error.message.includes("secret"));
 	assert.deepEqual(forbidden.getModels(), []);
 	const corrupt = createDevecoProvider(gatewayProfile, async () => Response.json({ code: 403, body: {} }));
 	await assert.rejects(corrupt.refreshModels(context), /business 403/);
@@ -431,10 +481,50 @@ test("DevEco maps only initial typed service capacity error to bounded Pi retry 
 	assert.equal(midstream.status, 200);
 	assert.equal(await midstream.text(), okEvent + capacityEvent);
 	const authEvent = await gateway.send(opts);
-	assert.equal(authEvent.status, 200);
-	assert.match(await authEvent.text(), /AuthorizationError/);
+	assert.equal(authEvent.status, 400);
+	assert.equal(authEvent.headers.get("retry-after"), null);
+	assert.match((await authEvent.json()).error.message, /HTTP 200, business 403/);
 	assert.equal((await gateway.send(opts)).status, 403);
 	assert.equal(gateway.start({maxRetries: 0}).maxRetries, 0);
+});
+
+test("gateway refusals report the HTTP and business codes without leaking the upstream payload", async () => {
+	const cases = [
+		[Response.json({ error: { type: "permission_error", code: "insufficient_scope", message: "private detail" } }, { status: 403 }),
+			403, "HTTP 403, business insufficient_scope, permission_error"],
+		[toSse('data: {"type":"CreditAccountNotFound","code":403,"message":"private detail"}\n\n'),
+			400, "HTTP 200, business 403, CreditAccountNotFound"],
+		[toSse('data: {"code":403,"message":"private detail"}\n\n'), 400, "HTTP 200, business 403"],
+	];
+	for (const [upstream, status, diagnostic] of cases) {
+		const gateway = mockGatewayTransport(gatewayProfile, async () => upstream);
+		const response = await gateway.send(gateway.start({ maxRetries: 0 }));
+		assert.equal(response.status, status);
+		assert.equal(response.headers.get("retry-after"), null);
+		const body = await response.text();
+		assert.ok(body.includes(diagnostic));
+		assert.ok(!body.includes("private detail"));
+	}
+});
+
+test("real DevEco JSON envelope errors surface the business code without a refresh or leaking prose", async () => {
+	const cases = [
+		[{ errorCode: 4016, errorMsg: "invalid accessToken.", id: "x" }, "authentication_error", "4016"],
+		[{ errorCode: 5002, errorMsg: "Request parameter error. authorization is null.", id: "x" }, "authentication_error", "5002"],
+		[{ error: { message: "请求异常", type: "BadRequest", code: "400" } }, "invalid_request_error", "400"],
+	];
+	for (const [upstream, type, code] of cases) {
+		const gateway = mockGatewayTransport(gatewayProfile, async () => Response.json(upstream));
+		const response = await gateway.send(gateway.start({ maxRetries: 0 }));
+		assert.equal(response.status, 400);
+		assert.equal(response.headers.get("x-codey-deveco-wire-status"), "200");
+		assert.equal(response.headers.get("retry-after"), null);
+		const body = await response.json();
+		assert.equal(body.error.type, type);
+		assert.equal(body.error.code, code);
+		assert.ok(body.error.message.includes(`business ${code}`));
+		assert.ok(!body.error.message.includes("accessToken") && !body.error.message.includes("authorization") && !body.error.message.includes("请求异常"));
+	}
 });
 
 test("DevEco queue cleanup only targets explicitly approved same-origin own session on abort", async () => {

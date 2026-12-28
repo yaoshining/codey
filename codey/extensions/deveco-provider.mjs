@@ -1,20 +1,33 @@
-// Opt-in native provider for an independently authorized DevEco model gateway.
-// Do not use DevEco CLI's application identity or its existing credentials.
+// Opt-in native provider for the Huawei DevEco model gateway.
+// Implements DevEco Code's own Huawei-account login (tempToken -> JWT ->
+// jwToken/check) in-process, matching the public opencode-deveco wire
+// protocol. The gateway receives Codey's own client identity; DevEco Code's
+// credentials are never imported.
 import { createHash, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { codeyVersion } from "../version.mjs";
 import { openAICompletionsApi } from "../../packages/ai/src/api/openai-completions.lazy.ts";
-import {
-	authorizationCodeFromRedirect,
-	catchOAuthRedirectInApp,
-	startOAuthCallbackServer,
-	waitForCallbackOrManualInput,
-} from "../../packages/ai/src/auth/oauth/callback-server.ts";
-import { generatePKCE } from "../../packages/ai/src/auth/oauth/pkce.ts";
+import { waitForCallbackOrManualInput } from "../../packages/ai/src/auth/oauth/callback-server.ts";
+import { oauthErrorHtml, oauthSuccessHtml } from "../../packages/ai/src/utils/oauth-page.ts";
 
 const PROVIDER_ID = "deveco";
-const PROVIDER_NAME = "Huawei DevEco (authorized gateway)";
+const PROVIDER_NAME = "Huawei DevEco";
 const CATALOG_LIMIT = 500;
 const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const ACCESS_TOKEN_EXPIRES_MS = 30 * 60 * 1000;
+const LOGIN_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const DEVECO_DEFAULTS = {
+	loginBaseUrl: "https://cn.devecostudio.huawei.com",
+	authPath: "console/DevEcoIDE/apply",
+	tempTokenCheckPath: "authrouter/auth/api/temptoken/check",
+	jwtTokenCheckPath: "authrouter/auth/api/jwToken/check",
+	appId: "1008",
+	site: "CN",
+	callbackPorts: [10101, 34567, 34568, 34569, 34570],
+	catalogEndpoint: "https://cn.devecostudio.huawei.com/codeGenie/modelConfig",
+	queueEndpoint: "https://cn.devecostudio.huawei.com/sse/codeGenie/exitSessionQueue",
+	modelBaseUrl: "https://cn.devecostudio.huawei.com/sse/codeGenie/maas/v2",
+};
 
 function knownEfforts(value) {
 	return Array.isArray(value) ? [...new Set(value.filter(level => EFFORT_ORDER.includes(level)))] : [];
@@ -40,32 +53,45 @@ function huaweiUrl(input, field, stripTrailingSlash = false, allowQuery = false)
 	return stripTrailingSlash ? url.href.replace(/\/+$/, "") : url.href;
 }
 
+function huaweiPath(value, field) {
+	if (typeof value !== "string" || !value.trim() || value.length > 2048 || /[\s?#]/.test(value)) {
+		throw new Error(`Invalid DevEco ${field}.`);
+	}
+	return value.trim();
+}
+
+function devEcoUrl(base, path) {
+	return `${base}/${path.replace(/^\/+/, "")}`;
+}
+
 function positiveInteger(value, field) {
 	if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`Invalid DevEco ${field}.`);
 	return value;
 }
 
-// Only an explicit host-side profile enables the provider. There are no default
-// client IDs, scopes, endpoints, models, or claims of subscription entitlement.
+// Only an explicit host-side profile enables the provider. Endpoints default to
+// the public DevEco gateway addresses the opencode-deveco project uses; no
+// client secret, credential import, or subscription claim is assumed.
 export function parseDevecoProfile(raw) {
 	if (!raw) return undefined;
 	if (typeof raw !== "string" || raw.length > 64 * 1024) throw new Error("Invalid DevEco OAuth profile size.");
 	let profile;
 	try { profile = JSON.parse(raw); } catch { throw new Error("Invalid CODEY_DEVECO_OAUTH_PROFILE JSON."); }
-	if (!profile || typeof profile !== "object" || Array.isArray(profile) ||
-		typeof profile.clientId !== "string" || !/^[A-Za-z0-9._:-]{1,200}$/.test(profile.clientId) ||
-		typeof profile.scope !== "string" || !profile.scope.trim() || profile.scope.length > 2048) {
-		throw new Error("A separately approved DevEco OAuth client ID and model-access scope are required.");
+	if (!profile || typeof profile !== "object" || Array.isArray(profile)) {
+		throw new Error("A DevEco OAuth profile object is required.");
 	}
-	const scopes = [...new Set(profile.scope.trim().split(/\s+/))].sort();
-	if (scopes.every((scope) => ["openid", "profile", "email", "offline_access"].includes(scope))) {
-		throw new Error("DevEco model access requires a service-authorized scope, not just account login.");
-	}
-	let redirect;
-	try { redirect = new URL(profile.redirectUri); } catch { throw new Error("Invalid DevEco OAuth callback."); }
-	if (redirect.protocol !== "http:" || redirect.hostname !== "127.0.0.1" || !redirect.port ||
-		redirect.username || redirect.password || redirect.search || redirect.hash || redirect.pathname === "/") {
-		throw new Error("Register a fixed HTTP 127.0.0.1 loopback callback with the authorized Huawei OAuth application.");
+	const loginBaseUrl = huaweiUrl(profile.loginBaseUrl ?? DEVECO_DEFAULTS.loginBaseUrl, "login", true);
+	const authPath = huaweiPath(profile.authPath ?? DEVECO_DEFAULTS.authPath, "login path");
+	const tempTokenCheckPath = huaweiPath(profile.tempTokenCheckPath ?? DEVECO_DEFAULTS.tempTokenCheckPath, "token exchange path");
+	const jwtTokenCheckPath = huaweiPath(profile.jwtTokenCheckPath ?? DEVECO_DEFAULTS.jwtTokenCheckPath, "token check path");
+	const appId = profile.appId ?? DEVECO_DEFAULTS.appId;
+	if (typeof appId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(appId)) throw new Error("Invalid DevEco login application ID.");
+	const site = profile.site ?? DEVECO_DEFAULTS.site;
+	if (typeof site !== "string" || !/^[A-Za-z]{2,8}$/.test(site)) throw new Error("Invalid DevEco site.");
+	const callbackPorts = profile.callbackPorts ?? DEVECO_DEFAULTS.callbackPorts;
+	if (!Array.isArray(callbackPorts) || !callbackPorts.length || callbackPorts.length > 16 ||
+		callbackPorts.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) {
+		throw new Error("Invalid DevEco callback ports.");
 	}
 	if (!Array.isArray(profile.models) || !profile.models.length || profile.models.length > CATALOG_LIMIT) {
 		throw new Error("DevEco requires approved model capability metadata; model IDs and limits must not be guessed.");
@@ -99,32 +125,36 @@ export function parseDevecoProfile(raw) {
 			cost, contextWindow, maxTokens, ...(efforts.length ? { reasoningEfforts: efforts } : {}),
 		});
 	}
-	const authorizationEndpoint = huaweiUrl(profile.authorizationEndpoint, "authorization");
-	const tokenEndpoint = huaweiUrl(profile.tokenEndpoint, "token");
-	const modelBaseUrl = huaweiUrl(profile.modelBaseUrl, "model", true);
-	const scope = scopes.join(" ");
-	const redirectUri = redirect.href;
-	const catalogFormat = profile.catalogFormat ?? "openai";
+	const modelBaseUrl = huaweiUrl(profile.modelBaseUrl ?? DEVECO_DEFAULTS.modelBaseUrl, "model", true);
+	const catalogFormat = profile.catalogFormat ?? "deveco-model-config";
 	if (!["openai", "deveco-model-config"].includes(catalogFormat)) {
 		throw new Error("Unknown DevEco catalog protocol.");
 	}
-	const catalogEndpoint = catalogFormat === "deveco-model-config"
+	const catalogEndpointExplicit = profile.catalogEndpoint !== undefined;
+	const catalogEndpoint = catalogEndpointExplicit
 		? huaweiUrl(profile.catalogEndpoint, "catalog", false, true)
-		: modelBaseUrl + "/models";
-	const queueEndpoint = profile.queueEndpoint === undefined ? undefined
-		: huaweiUrl(profile.queueEndpoint, "queue");
+		: (catalogFormat === "deveco-model-config"
+			? huaweiUrl(`${DEVECO_DEFAULTS.catalogEndpoint}?localVersion=0&pluginVersion=CLI.${codeyVersion}`, "catalog", false, true)
+			: modelBaseUrl + "/models");
+	// Only default the queue endpoint when the whole gateway uses the DevEco
+	// defaults; a custom catalog host must also name its own queue endpoint.
+	const queueEndpoint = profile.queueEndpoint !== undefined
+		? huaweiUrl(profile.queueEndpoint, "queue")
+		: (catalogFormat === "deveco-model-config" && !catalogEndpointExplicit
+			? huaweiUrl(DEVECO_DEFAULTS.queueEndpoint, "queue")
+			: undefined);
 	if (queueEndpoint && (catalogFormat !== "deveco-model-config" ||
 		new URL(queueEndpoint).origin !== new URL(modelBaseUrl).origin)) {
 		throw new Error("DevEco queue endpoint must belong to the approved model gateway.");
 	}
-	// Bind the OAuth credential/cache to the exact catalog and protocol too.
+	// Bind the credential/cache to the exact login and gateway configuration.
 	const binding = createHash("sha256").update([
-		profile.clientId, scope, authorizationEndpoint, tokenEndpoint, modelBaseUrl, redirectUri,
+		loginBaseUrl, authPath, tempTokenCheckPath, jwtTokenCheckPath, appId, site, modelBaseUrl,
 		catalogFormat, catalogEndpoint, queueEndpoint ?? "",
 	].join("\0")).digest("hex");
 	return {
-		clientId: profile.clientId, scope, authorizationEndpoint, tokenEndpoint, modelBaseUrl,
-		redirectUri, binding, models, catalogFormat, catalogEndpoint, queueEndpoint,
+		loginBaseUrl, authPath, tempTokenCheckPath, jwtTokenCheckPath, appId, site, callbackPorts,
+		modelBaseUrl, binding, models, catalogFormat, catalogEndpoint, queueEndpoint,
 	};
 }
 
@@ -137,96 +167,286 @@ function assertCredential(profile, credential) {
 	}
 }
 
-async function exchangeToken(profile, fields, signal, request, previous) {
+const GATEWAY_ERROR_TYPES = new Map([
+	["authentication_error", "The access token was rejected."],
+	["permission_error", "The client or account is not entitled to this service."],
+	["CreditInsufficient", "The account does not have enough model credits."],
+	["CreditAccountNotFound", "The account has no model credit account."],
+	["CreditAccountUnavailable", "The model credit account is unavailable."],
+	["CreditServiceUnavailable", "The model credit service is unavailable."],
+	["InvalidModel", "The selected model is not available to this account."],
+	["ModelNotFound", "The selected model is not available to this account."],
+	["ModelNotFoundError", "The selected model is not available to this account."],
+	["QueueCapacityExceeded", "The model queue is full."],
+	["QueueFull", "The model queue is full."],
+	["QueueExceeded", "The model queue is full."],
+	["ModelServiceRateLimit", "The model service is rate limited."],
+	["OverLimitRequestBody", "Input exceeds the context window of this model."],
+]);
+const GATEWAY_ERROR_CODES = new Set([
+	"insufficient_credit", "CreditExhausted", "model_not_found", "InvalidModel", "QueueCapacityExceeded",
+	"queue_full", "rate_limit_exceeded", "invalid_api_key", "access_denied", "insufficient_scope",
+]);
+// DevEco business codes that mean the gateway token is missing or was rejected.
+const DEVECO_AUTH_ERROR_CODES = new Set(["4016", "5002"]);
+const FIRST_EVENT_LIMIT = 64 * 1024;
+
+function gatewayError(payload) {
+	const error = payload?.error ?? payload;
+	let type = GATEWAY_ERROR_TYPES.has(error?.type) ? error.type : undefined;
+	// DevEco answers business failures with either the OpenAI-style error
+	// object or its own { errorCode, errorMsg } envelope.
+	const rawCode = error?.code ?? error?.errorCode ?? payload?.errorCode ?? payload?.code;
+	const candidate = typeof rawCode === "string" || typeof rawCode === "number" ? String(rawCode) : "";
+	const code = /^\d{1,10}$/.test(candidate) || GATEWAY_ERROR_CODES.has(candidate) ? candidate : undefined;
+	if (!type && code && DEVECO_AUTH_ERROR_CODES.has(code)) type = "authentication_error";
+	return { type, code, message: GATEWAY_ERROR_TYPES.get(type) };
+}
+
+function responseStatus(status, { code, type }) {
+	return `HTTP ${status}${code ? `, business ${code}` : ""}${type ? `, ${type}` : ""}`;
+}
+
+// Error responses may contain credentials or diagnostic dumps. Bound the read
+// and only surface known identifiers and numeric business codes, never prose.
+async function readErrorJson(response) {
+	const reader = response.body?.getReader();
+	if (!reader) return undefined;
+	const decoder = new TextDecoder();
+	let size = 0;
+	let text = "";
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) return JSON.parse(text + decoder.decode());
+			size += value.byteLength;
+			if (size > FIRST_EVENT_LIMIT) return undefined;
+			text += decoder.decode(value, { stream: true });
+		}
+	} catch { return undefined; }
+	finally { void reader.cancel().catch(() => {}); }
+}
+
+function parseJwtPayload(jwtToken) {
+	try {
+		const part = jwtToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+		const json = Buffer.from(part.padEnd(part.length + ((4 - (part.length % 4)) % 4), "="), "base64").toString("utf8");
+		return JSON.parse(json);
+	} catch { return {}; }
+}
+
+function parseRealName(value) {
+	if (typeof value === "boolean") return value;
+	return value === "true";
+}
+
+async function exchangeTempToken(profile, tempToken, signal, request) {
 	signal.throwIfAborted();
-	const response = await request(profile.tokenEndpoint, {
-		method: "POST",
+	const url = new URL(devEcoUrl(profile.loginBaseUrl, profile.tempTokenCheckPath));
+	url.search = new URLSearchParams({ tempToken, site: profile.site, version: "1.0.0", appid: profile.appId }).toString();
+	const response = await request(url.href, {
 		redirect: "error",
-		headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-		body: new URLSearchParams({ client_id: profile.clientId, ...fields }),
+		headers: { "user-agent": LOGIN_USER_AGENT, "accept-language": "zh-CN" },
 		signal,
 	});
-	// Do not include provider response bodies, authorization codes, or tokens in errors.
-	if (!response.ok) throw new Error(`DevEco OAuth token exchange failed (HTTP ${response.status}).`);
-	let data;
-	try { data = await response.json(); } catch { throw new Error("DevEco OAuth returned invalid JSON."); }
-	const refresh = data?.refresh_token ?? previous?.refresh;
-	const seconds = Number(data?.expires_in);
-	if (typeof data?.access_token !== "string" || !data.access_token || typeof refresh !== "string" || !refresh ||
-		!Number.isFinite(seconds) || seconds <= 0 || seconds > 31_536_000 ||
-		(data.token_type !== undefined && String(data.token_type).toLowerCase() !== "bearer")) {
-		throw new Error("DevEco OAuth returned an invalid or incomplete token response.");
-	}
-	if (data.scope !== undefined && (typeof data.scope !== "string" ||
-		!profile.scope.split(" ").every((scope) => data.scope.split(/\s+/).includes(scope)))) {
-		throw new Error("DevEco OAuth did not grant all requested scopes.");
-	}
+	if (!response.ok) throw new Error(`DevEco login token exchange failed (HTTP ${response.status}).`);
+	const jwtToken = (await response.text()).trim();
+	if (jwtToken.split(".").length !== 3) throw new Error("DevEco login returned an invalid token.");
+	return jwtToken;
+}
+
+async function checkJwtToken(profile, jwtToken, refresh, signal, request) {
 	signal.throwIfAborted();
+	const response = await request(devEcoUrl(profile.loginBaseUrl, profile.jwtTokenCheckPath), {
+		redirect: "error",
+		headers: { refresh: refresh ? "true" : "false", jwtToken, "user-agent": LOGIN_USER_AGENT, "accept-language": "zh-CN" },
+		signal,
+	});
+	let data;
+	if (response.ok) {
+		try { data = await response.json(); } catch { throw new Error("DevEco sign-in returned invalid JSON."); }
+	} else data = await readErrorJson(response);
+	signal.throwIfAborted();
+	const userInfo = data?.userInfo;
+	if (!response.ok || data?.status !== true || !userInfo || typeof userInfo !== "object") {
+		throw new Error(`DevEco sign-in check failed (HTTP ${response.status}).`);
+	}
+	return userInfo;
+}
+
+function buildDevecoCredential(profile, jwtToken, userInfo, previous) {
+	const payload = parseJwtPayload(jwtToken);
+	const nationalCode = (userInfo.nationalCode ?? payload.nationalCode ?? previous?.devecoCountryCode ?? "CN").trim().toUpperCase();
+	if (nationalCode && nationalCode !== "CN") throw new Error("DevEco Code only supports China-region Huawei accounts.");
+	const access = userInfo.accessToken;
+	if (typeof access !== "string" || !access) throw new Error("DevEco sign-in did not issue a gateway access token.");
 	return {
-		type: "oauth", access: data.access_token, refresh, expires: Date.now() + seconds * 1000,
-		devecoBinding: profile.binding, devecoLoginId: previous?.devecoLoginId ?? randomUUID(),
+		type: "oauth",
+		access,
+		refresh: jwtToken,
+		expires: Date.now() + ACCESS_TOKEN_EXPIRES_MS,
+		devecoBinding: profile.binding,
+		devecoLoginId: previous?.devecoLoginId ?? (typeof payload.userId === "string" && payload.userId ? payload.userId : randomUUID()),
+		devecoRefreshToken: typeof userInfo.refreshToken === "string" ? userInfo.refreshToken : "",
+		devecoUserId: typeof payload.userId === "string" ? payload.userId : previous?.devecoUserId ?? "",
+		devecoUserName: typeof payload.userName === "string" ? payload.userName : previous?.devecoUserName ?? "",
+		devecoCountryCode: nationalCode || "CN",
+		devecoIsRealName: parseRealName(userInfo.realName),
 	};
+}
+
+function sendCallbackPage(response, status, html) {
+	try {
+		response.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+		response.end(html);
+	} catch {}
+}
+
+function startDevecoCallbackServer(clientSecret, signal, ports, timeoutMs = 180_000) {
+	let resolveWait = () => {};
+	let rejectWait = () => {};
+	const waitPromise = new Promise((resolve, reject) => { resolveWait = resolve; rejectWait = reject; });
+	waitPromise.catch(() => undefined);
+	let settled = false;
+	let claimed = false;
+	let timer;
+	const onAbort = () => finish({ error: new Error("Login cancelled") });
+	const finish = (result) => {
+		if (settled) return;
+		settled = true;
+		if (timer) clearTimeout(timer);
+		signal?.removeEventListener("abort", onAbort);
+		if ("error" in result) rejectWait(result.error);
+		else resolveWait(result.value);
+	};
+	const handle = async (request, response) => {
+		const url = new URL(request.url ?? "/", "http://127.0.0.1");
+		if (url.pathname !== "/callback") {
+			response.writeHead(404);
+			response.end("Not Found");
+			return;
+		}
+		let body = "";
+		if (request.method === "POST") {
+			for await (const chunk of request) body += chunk.toString();
+		}
+		const params = body && body.trim() ? new URLSearchParams(body) : url.searchParams;
+		const code = params.get("code");
+		// A callback that is not ours (wrong clientSecret) is silently ignored.
+		if (!code || code !== clientSecret) return;
+		if (claimed || settled) return;
+		const quit = params.get("quit");
+		if (quit === "true" || quit === "access_denied") {
+			sendCallbackPage(response, 400, oauthErrorHtml("Huawei sign-in cancelled."));
+			finish({ error: new Error(quit === "access_denied" ? "Huawei authorization was denied." : "Huawei sign-in was cancelled.") });
+			return;
+		}
+		const tempToken = params.get("tempToken");
+		const siteId = params.get("siteId");
+		if (!tempToken || !siteId) {
+			sendCallbackPage(response, 400, oauthErrorHtml("Huawei sign-in did not return a token."));
+			finish({ error: new Error("Huawei sign-in did not return a token.") });
+			return;
+		}
+		if (siteId !== "1") {
+			sendCallbackPage(response, 400, oauthErrorHtml("Only China-region Huawei accounts are supported."));
+			finish({ error: new Error("DevEco Code only supports China-region Huawei accounts.") });
+			return;
+		}
+		claimed = true;
+		sendCallbackPage(response, 200, oauthSuccessHtml(`Signed in to ${PROVIDER_NAME}. You may now close this page.`));
+		finish({ value: { tempToken, siteId } });
+	};
+	const server = createServer((request, response) => {
+		request.on("error", () => {});
+		response.on("error", () => {});
+		handle(request, response).catch(() => {});
+	});
+	const listenOn = (port) => new Promise((resolve, reject) => {
+		const onError = (error) => { server.off("listening", onListening); reject(error); };
+		const onListening = () => {
+			server.off("error", onError);
+			const address = server.address();
+			resolve(typeof address === "object" && address ? address.port : port);
+		};
+		server.once("error", onError);
+		server.once("listening", onListening);
+		server.listen(port, "127.0.0.1");
+	});
+	return (async () => {
+		let port;
+		for (const candidate of [...ports, 0]) {
+			try { port = await listenOn(candidate); break; }
+			catch (error) { if (error?.code !== "EADDRINUSE") throw error; }
+		}
+		if (port === undefined) throw new Error("All DevEco callback ports are in use.");
+		server.on("error", (error) => finish({ error }));
+		signal?.addEventListener("abort", onAbort, { once: true });
+		timer = setTimeout(() => finish({ error: new Error(`${PROVIDER_NAME} sign-in timed out`) }), timeoutMs);
+		return {
+			port,
+			wait: () => waitPromise,
+			cancel: () => { if (!claimed) finish({ value: undefined }); },
+			close: () => {
+				finish({ error: new Error("DevEco callback server closed") });
+				server.close();
+				server.closeAllConnections();
+			},
+		};
+	})();
+}
+
+function parseDevecoCallback(address, clientSecret) {
+	let url;
+	try { url = new URL(address.trim()); } catch { throw new Error("Expected the full Huawei callback URL."); }
+	if (url.searchParams.get("code") !== clientSecret) throw new Error("DevEco callback mismatch.");
+	const quit = url.searchParams.get("quit");
+	if (quit === "true" || quit === "access_denied") {
+		throw new Error(quit === "access_denied" ? "Huawei authorization was denied." : "Huawei sign-in was cancelled.");
+	}
+	const tempToken = url.searchParams.get("tempToken");
+	const siteId = url.searchParams.get("siteId");
+	if (!tempToken || !siteId) throw new Error("Huawei sign-in did not return a token.");
+	return { tempToken, siteId };
 }
 
 export function createDevecoOAuth(profile, request = globalThis.fetch) {
 	return {
 		name: PROVIDER_NAME,
-		loginLabel: "Sign in to authorized Huawei DevEco",
+		loginLabel: "Sign in with Huawei account",
 		async login(interaction) {
 			const { signal } = interaction;
 			signal.throwIfAborted();
-			const state = randomUUID();
-			const { verifier, challenge } = await generatePKCE();
-			const redirect = new URL(profile.redirectUri);
-			const verifyCallbackAddress = (address) => {
-				let actual;
-				try { actual = new URL(address.trim()); } catch { throw new Error("Invalid DevEco callback URL."); }
-				if (actual.origin + actual.pathname !== redirect.origin + redirect.pathname || actual.hash ||
-					actual.username || actual.password) throw new Error("DevEco callback URI mismatch.");
-				return actual.href;
-			};
-			const complete = (code, redirectUri) => {
-				if (redirectUri !== profile.redirectUri) throw new Error("DevEco callback URI mismatch.");
-				return exchangeToken(profile, {
-					grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier,
-				}, signal, request);
-			};
-			const checkedInteraction = interaction.catchRedirect ? { ...interaction,
-				catchRedirect: async (request) => {
-					const caught = await interaction.catchRedirect(request);
-					if (!caught) return undefined;
-					if (caught.uri !== profile.redirectUri) throw new Error("DevEco callback URI mismatch.");
-					return { uri: caught.uri, wait: async () => verifyCallbackAddress(await caught.wait()) };
-				},
-			} : interaction;
-			const callback = await catchOAuthRedirectInApp(checkedInteraction, {
-				providerName: PROVIDER_NAME, accepts: { type: "exact", uri: profile.redirectUri }, state, complete,
-			}) ?? await startOAuthCallbackServer({
-				providerName: PROVIDER_NAME, host: redirect.hostname, port: Number(redirect.port),
-				path: redirect.pathname, state, signal, timeoutMs: 180_000, complete,
-			});
+			const clientSecret = randomUUID().replaceAll("-", "");
+			const callback = await startDevecoCallbackServer(clientSecret, signal, profile.callbackPorts);
 			try {
-				if (callback.redirectUri !== profile.redirectUri) throw new Error("DevEco callback URI mismatch.");
-				const auth = new URL(profile.authorizationEndpoint);
-				auth.search = new URLSearchParams({
-					client_id: profile.clientId, redirect_uri: profile.redirectUri, response_type: "code",
-					scope: profile.scope, state, code_challenge: challenge, code_challenge_method: "S256",
-				}).toString();
-				interaction.notify({ type: "auth_url", url: auth.href, instructions: "Complete the Huawei authorization in your browser. Review the application and scope before consenting." });
+				const auth = new URL(devEcoUrl(profile.loginBaseUrl, profile.authPath));
+				auth.search = new URLSearchParams({ port: String(callback.port), appid: profile.appId, code: clientSecret }).toString();
+				interaction.notify({ type: "auth_url", url: auth.href, instructions: "Complete the Huawei sign-in in your browser. Only China-region accounts are supported." });
 				const result = await waitForCallbackOrManualInput(interaction, callback, {
 					message: "Paste the full Huawei callback URL if the browser cannot return automatically.",
-					placeholder: profile.redirectUri,
+					placeholder: "http://127.0.0.1:<port>/callback?code=...&tempToken=...&siteId=1",
 				});
-				if (result.type === "callback") return result.value;
-				return complete(authorizationCodeFromRedirect(verifyCallbackAddress(result.input), PROVIDER_NAME, state), profile.redirectUri);
+				const callbackData = result.type === "callback" ? result.value : parseDevecoCallback(result.input, clientSecret);
+				if (callbackData.siteId !== "1") throw new Error("DevEco Code only supports China-region Huawei accounts.");
+				const jwtToken = await exchangeTempToken(profile, callbackData.tempToken, signal, request);
+				const userInfo = await checkJwtToken(profile, jwtToken, false, signal, request);
+				return buildDevecoCredential(profile, jwtToken, userInfo);
 			} finally { callback.close(); }
 		},
 		async refresh(credential, signal) {
 			assertCredential(profile, credential);
-			return exchangeToken(profile, { grant_type: "refresh_token", refresh_token: credential.refresh }, signal, request, credential);
+			signal.throwIfAborted();
+			const exp = parseJwtPayload(credential.refresh).exp;
+			if (exp && Date.now() >= exp * 1000) throw new Error("DevEco sign-in has expired. Sign in again.");
+			const userInfo = await checkJwtToken(profile, credential.refresh, true, signal, request);
+			return buildDevecoCredential(profile, credential.refresh, userInfo, credential);
 		},
 		async toAuth(credential) {
 			assertCredential(profile, credential);
+			if (credential.devecoIsRealName === false) {
+				throw new Error("Complete HUAWEI real-name authentication to use DevEco models.");
+			}
 			return { apiKey: credential.access, baseUrl: profile.modelBaseUrl };
 		},
 	};
@@ -376,16 +596,27 @@ async function nativeRequestBody(input, init, model) {
 
 // Only business errors that arrive before any meaningful SSE event may be
 // safely retried. Never replay a request after output or tool calls began.
-const FIRST_EVENT_LIMIT = 64 * 1024;
 const CAPACITY_DELAYS = [10, 20, 30];
 
 function initialGatewayError(frame) {
 	try {
 		const event = JSON.parse(frame);
-		const error = event?.error ?? event;
-		if (error?.type === "ModelServiceRateLimit" && String(error.code) === "403") return "capacity";
-		if (error?.type === "OverLimitRequestBody" && String(error.code) === "400") return "context";
+		if (Array.isArray(event?.choices) && event.choices.length) return undefined;
+		const error = gatewayError(event);
+		if (error.type || (event?.error && error.code) || error.code === "401" || error.code === "403") return error;
 	} catch {}
+}
+
+function gatewayChatFailure(response, error, status = response.status, retryAfter) {
+	const headers = new Headers({ "x-codey-deveco-wire-status": String(response.status) });
+	if (retryAfter) headers.set("retry-after", retryAfter);
+	const overflow = error.type === "OverLimitRequestBody" && error.code === "400";
+	if (overflow) headers.set("x-codey-deveco-business-code", error.code);
+	return Response.json({ error: {
+		type: error.type ?? "invalid_request_error",
+		code: overflow ? "context_length_exceeded" : error.code,
+		message: `DevEco gateway (${responseStatus(response.status, error)}): ${error.message ?? "The gateway rejected the request."}`,
+	} }, { status, headers });
 }
 
 async function prepareSseResponse(response, attempt, release, detach, signal) {
@@ -426,21 +657,12 @@ async function prepareSseResponse(response, attempt, release, detach, signal) {
 	if (initialError) {
 		detach();
 		try { await reader.cancel(); } catch {}
-		// Use the existing Pi retry budget/backoff, carrying the original wire
-		// status and the precise business error instead of conflating it with
-		// invalid OAuth. No 401, generic 403 or midstream error is converted.
-		if (initialError === "context") return Response.json({ error: {
-			type: "invalid_request_error", code: "context_length_exceeded",
-			message: "Input exceeds the context window of this model.",
-		} }, { status: 400, headers: { "x-codey-deveco-wire-status": "200" } });
-		const headers = new Headers({
-			"content-type": "application/json", "retry-after": String(CAPACITY_DELAYS[Math.min(attempt, 2)]),
-			"x-codey-deveco-wire-status": "200",
-		});
-		return new Response(JSON.stringify({ error: {
-			type: "ModelServiceRateLimit", code: "403",
-			message: "DevEco model service rate limit (HTTP 200, SSE business 403). Please retry later.",
-		} }), { status: 429, headers });
+		// An SSE denial is not an HTTP auth failure. Only the explicit capacity
+		// signal is retryable, and only before the gateway has emitted output.
+		if (initialError.type === "ModelServiceRateLimit" && initialError.code === "403") {
+			return gatewayChatFailure(response, initialError, 429, String(CAPACITY_DELAYS[Math.min(attempt, 2)]));
+		}
+		return gatewayChatFailure(response, initialError, 400);
 	}
 	let index = 0;
 	const stream = new ReadableStream({
@@ -546,6 +768,20 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 				signal?.addEventListener("abort", onAbort, { once: true });
 				try {
 					const response = await transport(input, { ...init, body, headers, redirect: "error", signal });
+					if (response.status === 401 || response.status === 403) {
+						const error = gatewayError(await readErrorJson(response));
+						signal?.throwIfAborted();
+						detach();
+						return gatewayChatFailure(response, error);
+					}
+					if (response.status === 200 && response.headers.get("content-type")?.includes("application/json")) {
+						// DevEco reports missing/invalid gateway tokens and other
+						// business failures as an HTTP 200 JSON envelope, not SSE.
+						const error = gatewayError(await readErrorJson(response));
+						signal?.throwIfAborted();
+						detach();
+						return gatewayChatFailure(response, error, 400);
+					}
 					if (response.status !== 200 || !response.headers.get("content-type")?.includes("text/event-stream")) {
 						detach();
 						return response;
@@ -597,15 +833,17 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 			});
 			const invalidateCatalog = () => context.publish({ persist: { models: [], checkedAt: Date.now(), source: catalogSource },
 				update: () => { models = []; activeSource = catalogSource; } });
-			if (!response.ok) {
-				if (response.status === 401 || response.status === 403) await invalidateCatalog();
-				throw new Error(`DevEco model catalog request failed (HTTP ${response.status}).`);
-			}
 			let catalog;
-			try { catalog = await response.json(); } catch { throw new Error("Invalid DevEco model catalog JSON."); }
-			if (profile.catalogFormat === "deveco-model-config" && ["401", "403"].includes(String(catalog?.code))) {
-				await invalidateCatalog();
-				throw new Error(`DevEco model catalog access denied (business ${catalog.code}).`);
+			if (response.ok) {
+				try { catalog = await response.json(); } catch { throw new Error("Invalid DevEco model catalog JSON."); }
+			} else catalog = await readErrorJson(response);
+			context.signal.throwIfAborted();
+			const error = gatewayError(catalog);
+			const denied = [401, 403].includes(response.status) || ["401", "403", "access_denied", "insufficient_scope"].includes(error.code) ||
+				["authentication_error", "permission_error"].includes(error.type);
+			if (denied) await invalidateCatalog();
+			if (!response.ok || denied || (profile.catalogFormat === "deveco-model-config" && catalog?.code !== 200 && error.code)) {
+				throw new Error(`DevEco model catalog ${denied ? "access denied" : "request failed"} (${responseStatus(response.status, error)}).`);
 			}
 			const records = readCatalog(profile, catalog);
 			const refreshed = [...new Map(records.map(asModel).filter(Boolean).map((model) => [model.id, model])).values()];
