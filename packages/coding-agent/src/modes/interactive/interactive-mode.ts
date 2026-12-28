@@ -7185,6 +7185,7 @@ export class InteractiveMode {
 		// resolves to a concrete responseModel). Usage without model attribution is
 		// grouped separately so the breakdown reconciles with the session total.
 		const usageBreakdown = getUsageCostBreakdown(entries);
+		const includesDevecoUsage = usageBreakdown.some((entry) => entry.key.startsWith("deveco/"));
 
 		// Snapshot the stats; the text is built on demand so it follows theme changes.
 		const cacheWarmingStatus = this.session.cacheWarmingStatus;
@@ -7230,9 +7231,12 @@ export class InteractiveMode {
 				info += `${theme.fg("dim", "Refresh cost:")} $${decision.warmCost.toFixed(3)}\n`;
 			}
 
-			if (stats.cost > 0 || cacheWaste.missedTokens > 0) {
+			if (stats.cost > 0 || cacheWaste.missedTokens > 0 || includesDevecoUsage) {
 				info += `\n${theme.bold("Cost")}\n`;
-				info += `${theme.fg("dim", "Total:")} $${stats.cost.toFixed(3)}`;
+				if (includesDevecoUsage) {
+					info += `${theme.fg("warning", "DevEco pricing may be unknown. Local estimates are not actual charges.")}\n`;
+				}
+				info += `${theme.fg("dim", includesDevecoUsage ? "Accounted subtotal:" : "Total:")} $${stats.cost.toFixed(3)}`;
 				// A single entry repeats the total, unless it names a model other than the selected one.
 				if (usageBreakdown.length > 1 || usageBreakdown[0]?.key !== selectedModelKey) {
 					for (const entry of usageBreakdown) {

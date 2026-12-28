@@ -1517,6 +1517,10 @@
 
       function renderHeader() {
         const totalCost = globalStats.cost.total;
+        const includesDevecoUsage = globalStats.models.some(model => model.startsWith("deveco/"));
+        const costText = includesDevecoUsage
+          ? `$${totalCost.toFixed(3)} accounted subtotal (DevEco pricing may be unknown; not actual charges)`
+          : `$${totalCost.toFixed(3)}`;
 
         const tokenParts = [];
         if (globalStats.tokens.input) tokenParts.push(`↑${formatTokens(globalStats.tokens.input)}`);
@@ -1550,7 +1554,7 @@
               <div class="info-item"><span class="info-label">Messages:</span><span class="info-value">${msgParts.join(', ') || '0'}</span></div>
               <div class="info-item"><span class="info-label">Tool Calls:</span><span class="info-value">${globalStats.toolCalls}</span></div>
               <div class="info-item"><span class="info-label">Tokens:</span><span class="info-value">${tokenParts.join(' ') || '0'}</span></div>
-              <div class="info-item"><span class="info-label">Cost:</span><span class="info-value">$${totalCost.toFixed(3)}</span></div>
+              <div class="info-item"><span class="info-label">Cost:</span><span class="info-value">${escapeHtml(costText)}</span></div>
             </div>
           </div>`;
 

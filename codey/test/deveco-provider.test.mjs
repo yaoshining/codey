@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { normalizeContext } from "../../packages/ai/src/utils/transcript.ts";
 import test from "node:test";
 import {
-	configuredDevecoProvider, createDevecoOAuth, createDevecoProvider, parseDevecoProfile, normalizeDevecoRequest,
+	configuredDevecoProvider, createDevecoOAuth, createDevecoProvider, defaultDevecoProfile, parseDevecoProfile, normalizeDevecoRequest,
 } from "../extensions/deveco-provider.mjs";
 import { codeyVersion } from "../version.mjs";
 
@@ -43,8 +43,14 @@ test("default profile targets the real DevEco gateway with the catalog version q
 	assert.equal(defaults.appId, "1008");
 });
 
-test("DevEco provider is disabled without independently approved configuration", () => {
-	assert.equal(configuredDevecoProvider({}), undefined);
+test("DevEco registers without a profile while explicit profile metadata remains validated", () => {
+	const provider = configuredDevecoProvider({});
+	assert.equal(provider.id, "deveco");
+	assert.equal(provider.name, "Huawei DevEco");
+	assert.deepEqual(provider.getModels(), []);
+	assert.equal(provider.auth.oauth.loginLabel, "Sign in with Huawei account");
+	assert.throws(() => provider.streamSimple({ id: "unverified" }, {}, {}), /not authorized/);
+	assert.throws(() => parseDevecoProfile(JSON.stringify({ discover: true })), /capability/);
 	for (const base of ["https://huawei.com.evil.test/v1", "http://approved-models.huawei.com/v1", "https://user@approved-models.huawei.com/v1", "https://approved-models.huawei.com/v1?secret=1"]) {
 		assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, modelBaseUrl: base })), /Huawei service URL/);
 	}
@@ -342,7 +348,7 @@ test("Codey CLI auth recognizes DevEco before extensions, without exposing crede
 		return JSON.parse(run.stdout);
 	};
 	assert.deepEqual(check("deveco"), { status: "not_ready", provider: "deveco", reason: "credentials_not_configured" });
-	assert.equal(check("deveco", { CODEY_DEVECO_OAUTH_PROFILE: "" }).reason, "provider_not_found");
+	assert.equal(check("deveco", { CODEY_DEVECO_OAUTH_PROFILE: "" }).reason, "credentials_not_configured");
 	writeFileSync(join(agent, "auth.json"), JSON.stringify({ deveco: saved }), { mode: 0o600 });
 	assert.deepEqual(check("deveco"), { status: "ready", provider: "deveco", authType: "oauth" });
 	assert.deepEqual(check("openai"), check("openai", { CODEY_DEVECO_OAUTH_PROFILE: "" }));
@@ -351,7 +357,7 @@ test("Codey CLI auth recognizes DevEco before extensions, without exposing crede
 	assert.equal(check("deveco", mismatched, ["--credentials"]).credentials, undefined);
 	assert.equal(check("deveco", { CODEY_DEVECO_OAUTH_PROFILE: "{" }).status, "invalid");
 	for (const name of ["DevEco", " Huawei DevEco "]) {
-		const login = spawnSync(entry, ["auth", "login", name, "--offline"], { cwd: workspace, env, encoding: "utf8", timeout: 30000 });
+		const login = spawnSync(entry, ["auth", "login", name, "--offline"], { cwd: workspace, env: { ...env, CODEY_DEVECO_OAUTH_PROFILE: "" }, encoding: "utf8", timeout: 30000 });
 		assert.match(login.stderr, /requires an interactive terminal/);
 		assert.doesNotMatch(login.stderr, /Unknown provider/);
 	}
@@ -929,4 +935,110 @@ test("real Pi streamSimple disables thinking on empty approved/catalog tier inte
 	}).result();
 	assert.equal(calls, 1);
 	assert.equal(result.stopReason, "stop", result.errorMessage);
+});
+
+
+test("default login and authenticated discovery need no profile; cache is restricted to the exact login", async () => {
+	const defaults = defaultDevecoProfile();
+	assert.notEqual(defaults.binding, parseDevecoProfile(JSON.stringify({ models: config.models })).binding);
+	let catalog = { code: 200, body: { inner_models: [{ model_configs: [
+		{ model_id: "synthetic-model", context_window: "1000000", output: 16384, input_modalities: ["text", "image", "audio"],
+			thinking_mode: "on", reasoning_effort: JSON.stringify({ level: ["low", "high", "bogus"] }),
+			name: "untrusted\nname", baseUrl: "https://untrusted.test", cost: { input: -1, output: 0 } },
+		{ model_id: "synthetic-off", context_window: 8192, output: 1024, input_modalities: ["text"], thinking_mode: "on" },
+		{ model_id: "duplicate", context_window: 8192, output: 1024, input_modalities: ["text"] },
+		{ model_id: "duplicate", context_window: 8192, output: 1024, input_modalities: ["text"] },
+		{ model_id: "invalid", context_window: 10, output: 100, input_modalities: ["text"] },
+		{ model_id: "absurd", context_window: 100000000, output: 100, input_modalities: ["text"] },
+		{ model_id: "invalid\nname", context_window: 4096, output: 100, input_modalities: ["text"] },
+		{ model_id: "image-only", context_window: 4096, output: 100, input_modalities: ["image"] },
+	] }] } };
+	let stored;
+	let calls = 0;
+	const transport = async (url, init) => {
+		if (url.includes("/temptoken/check")) return new Response(syntheticJwt);
+		if (url.includes("/jwToken/check")) return jwtCheckResponse();
+		assert.equal(url, defaults.catalogEndpoint);
+		assert.equal(init.headers.authorization, "Bearer synthetic-access");
+		assert.equal(init.redirect, "error");
+		calls++;
+		return Response.json(catalog);
+	};
+	let streamModel;
+	const provider = createDevecoProvider(defaults, transport, { streamSimple(model) { streamModel = model; return "synthetic"; } });
+	const context = { signal, allowNetwork: true, async publish({ persist, update }) { if (persist !== undefined) stored = persist; update?.(); return true; } };
+	await provider.refreshModels(context);
+	assert.equal(calls, 0);
+	const credential = await provider.auth.oauth.login(manualInteraction());
+	await provider.refreshModels({ ...context, credential });
+	assert.equal(calls, 1);
+	assert.deepEqual(provider.getModels().map(model => model.id), ["synthetic-model", "synthetic-off"]);
+	const [model, off] = provider.getModels();
+	assert.equal(model.baseUrl, defaults.modelBaseUrl);
+	assert.equal(model.name, "synthetic-model (pricing unknown)");
+	assert.equal(model.label, "pricing unknown");
+	assert.deepEqual(model.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+	assert.deepEqual(model.input, ["text", "image"]);
+	assert.deepEqual(model.reasoningEfforts, ["low", "high"]);
+	assert.equal(model.thinkingLevelMap.medium, null);
+	assert.equal(off.thinkingLevelMap.high, null);
+	assert.deepEqual(off.reasoningEfforts, []);
+	assert.throws(() => provider.streamSimple({ id: "invalid" }, {}, {}), /not authorized/);
+	assert.equal(provider.streamSimple({ ...model, maxTokens: 999999, baseUrl: "https://untrusted.test" }, {}, {}), "synthetic");
+	assert.equal(streamModel.maxTokens, 16384);
+	assert.equal(streamModel.baseUrl, defaults.modelBaseUrl);
+	const cold = createDevecoProvider(defaults, () => { throw new Error("network forbidden"); });
+	const old = structuredClone(stored);
+	await cold.refreshModels({ ...context, credential, allowNetwork: false, stored });
+	assert.deepEqual(cold.getModels(), provider.getModels());
+	assert.equal(cold.filterModels(cold.getModels(), { ...credential, devecoLoginId: "somebody-else" }).length, 0);
+	const relogin = await provider.auth.oauth.login(manualInteraction());
+	await cold.refreshModels({ ...context, credential: relogin, allowNetwork: false, stored: old });
+	assert.deepEqual(cold.getModels(), []);
+	await provider.refreshModels({ ...context, credential, allowNetwork: false, stored: old });
+	catalog = { code: 403, body: {} };
+	await assert.rejects(provider.refreshModels({ ...context, credential }), /access denied/);
+	assert.deepEqual(provider.getModels(), []);
+	await cold.refreshModels({ ...context, credential, allowNetwork: false, stored });
+	assert.deepEqual(cold.getModels(), []);
+	await provider.refreshModels({ ...context, stored: old, allowNetwork: false });
+	assert.equal(stored, null);
+});
+
+
+test("default discovered models stream natively with the current login credential only", async () => {
+	const defaults = defaultDevecoProfile();
+	const credential = { ...saved, devecoBinding: defaults.binding, devecoIsRealName: true };
+	const provider = createDevecoProvider(defaults, () => Promise.resolve(Response.json({ code: 200, body: { inner_models: [{ model_configs: [
+		{ model_id: "synthetic-native", context_window: 8192, output: 1024, input_modalities: ["text"], thinking_mode: "on", reasoning_effort: '["low"]' },
+	] }] } })));
+	await provider.refreshModels({ credential, signal, allowNetwork: true, async publish({ update }) { update?.(); return true; } });
+	const [model] = provider.getModels();
+	const messages = normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: Date.now() }] });
+	let calls = 0;
+	const fetch = async (input, init) => {
+		calls++;
+		const req = new Request(input, init);
+		assert.equal(req.url, defaults.modelBaseUrl + "/chat/completions");
+		assert.equal(req.headers.get("authorization"), "Bearer synthetic-access");
+		assert.equal(req.headers.get("x-deveco-client"), `codey@${codeyVersion}`);
+		const body = await req.json();
+		assert.equal(body.model, model.id);
+		assert.equal(body.max_tokens, 1024);
+		const event = { id: "fixture", object: "chat.completion.chunk", created: 1700000000, model: model.id,
+			choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: "stop" }] };
+		return new Response("data: " + JSON.stringify(event) + "\n\ndata: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+	};
+	const options = { apiKey: credential.access, maxRetries: 0, fetch };
+	const result = await provider.streamSimple(model, messages, options).result();
+	assert.equal(result.stopReason, "stop", result.errorMessage);
+	assert.ok(result.content.some(block => block.type === "text" && block.text === "ok"));
+	assert.equal(calls, 1);
+	const wrong = await provider.streamSimple(model, messages, { ...options, apiKey: "another-login-access" }).result();
+	assert.equal(wrong.stopReason, "error");
+	assert.equal(calls, 1);
+	await provider.auth.oauth.toAuth({ ...credential, access: "renewed-token" });
+	const expired = await provider.streamSimple(model, messages, options).result();
+	assert.equal(expired.stopReason, "error");
+	assert.equal(calls, 1);
 });
