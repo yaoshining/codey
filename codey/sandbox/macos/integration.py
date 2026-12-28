@@ -39,7 +39,8 @@ class FakeModel(BaseHTTPRequestHandler):
         latest_user = max(i for i, m in enumerate(body["messages"]) if m["role"] == "user")
         latest_tools = [m for m in body["messages"][latest_user:] if m["role"] == "tool"]
         prompt = str(body["messages"][latest_user]["content"])
-        if "Review the supplied Git patches" in str(body["messages"][0]["content"]):
+        summary = "Consolidate the supplied batch review reports" in str(body["messages"][0]["content"])
+        if summary or "Review the supplied Git patches" in str(body["messages"][0]["content"]):
             assert not body.get("tools") and latest_user == 1
             if self.review_mode == "error":
                 self.send_error(400)
@@ -55,6 +56,11 @@ class FakeModel(BaseHTTPRequestHandler):
                 self.wfile.flush()
 
             try:
+                if summary:
+                    chunk({"role": "assistant", "content": "MERGED_REVIEW_RESULT"})
+                    chunk({}, "stop")
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    return
                 chunk({"role": "assistant", "content": "P2 STREAMED_REVIEW_FIRST"})
                 assert self.review_gate.wait(18)
                 chunk({"content": " STREAMED_REVIEW_LAST", "tool_calls": [
@@ -197,7 +203,7 @@ def main():
         assert (source / "tracked").read_text() == "committed"
         assert len(FakeModel.requests) == 2
         assert {t["function"]["name"] for t in FakeModel.requests[0]["tools"]} == {
-            "read", "write", "edit", "bash", "ls", "https_read", "ask_user",
+            "read", "write", "edit", "bash", "ls", "https_read", "ask_user", "update_plan",
         }
         assert "CONTEXT_EXCLUDED" not in json.dumps(FakeModel.requests)
         assert "MANUAL_OK" in json.dumps(FakeModel.requests)
@@ -382,7 +388,7 @@ def main():
             start_review()
             end_review("protected or unsupported file path")
             git("rm", "--cached", "-q", ".env")
-            (source / "too-large").write_text("x" * 65537)
+            (source / "too-large").write_text("x" * (1024 * 1024 + 1))
             start_review()
             end_review("exceeds the review size limit")
             (source / "too-large").unlink()

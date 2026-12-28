@@ -166,7 +166,7 @@ def run(entry, root, server):
     dirty = {"STAGED_MARKER", "UNSTAGED_MARKER", "UNTRACKED_MARKER"}
     committed = {"SELECTED_COMMIT_MARKER", "LATER_COMMIT_MARKER"}
     with terminal(entry, project, root, env) as cli:
-        cli.expect("Codey can help with your codebase.")
+        cli.expect("描述你想完成的任务")
 
         def menu():
             cli.send("/review --interactive")
@@ -189,8 +189,7 @@ def run(entry, root, server):
 
         menu()
         cli.process.write("\x1b")
-        # Let the TUI consume Escape before sending the next slash command.
-        sleep(0.05)
+        cli.expect("描述你想完成的任务")
         assert not server.requests and snapshot() == before
 
         for request_count, (command, scope, expected) in enumerate((

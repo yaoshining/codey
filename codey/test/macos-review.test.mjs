@@ -47,6 +47,13 @@ test("review collects staged, unstaged and nonignored untracked text through rea
 	assert.throws(collect, /protected or unsupported/);
 	git("rm", "-fq", ".env");
 	put("too-big", "x".repeat(65_537));
+	assert.match(collect().at(-1).patch, /x{65000}/);
+	git("add", "too-big");
+	assert.ok(collect().some(({ kind, patch }) => kind === "Staged changes" && patch.includes("x".repeat(65_537))));
+	git("rm", "--cached", "-q", "too-big");
+	put("too-big", '"'.repeat(550_000));
+	assert.throws(collect, /1 MiB review worker limit/);
+	put("too-big", "x".repeat(1024 * 1024 + 1));
 	assert.throws(collect, /size limit/);
 	rmSync(join(repo, "too-big"));
 	symlinkSync(join(root, "fake-host-marker"), join(repo, "link"));

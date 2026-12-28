@@ -82,23 +82,27 @@ test("Codey RPC exposes /review and reviews only bounded Git input without tools
 					baseUrl: "http://127.0.0.1:9/v1",
 					api: "openai-completions",
 					apiKey: "fake",
-					models: [{ id: "review" }],
+					models: [{ id: "review", contextWindow: 128_000, maxTokens: 8192 }],
 				},
 			},
 		}),
 	);
-	const log = join(temporary, "request.json");
+	const log = join(temporary, "requests.jsonl");
+	const requests = () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
 	const mock = join(temporary, "mock.mjs");
 	const source = (path) => pathToFileURL(join(runtime, path)).href;
 	writeFileSync(
 		mock,
 		`
-import { writeFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { Socket } from "node:net";
 import { ModelRegistry } from ${JSON.stringify(source("packages/coding-agent/src/core/model-registry.ts"))};
 Socket.prototype.connect = () => { throw new Error("Network disabled for review fixture"); };
 ModelRegistry.prototype.complete = async function (model, context, options) {
-	writeFileSync(${JSON.stringify(log)}, JSON.stringify({ context, maxTokens: options.maxTokens }));
+	appendFileSync(${JSON.stringify(log)}, JSON.stringify({ context, maxTokens: options.maxTokens }) + "\\n");
+	if (context.systemPrompt.startsWith("Consolidate")) {
+		return { stopReason: "stop", content: [{ type: "text", text: "Merged findings" }] };
+	}
 	return { stopReason: "stop", content: [
 		{ type: "text", text: "P2 tracked.txt:1 Fixture finding" },
 		{ type: "toolCall", id: "fixture", name: "write", arguments: { path: "unexpected.txt", content: "should never run" } },
@@ -143,7 +147,9 @@ ModelRegistry.prototype.complete = async function (model, context, options) {
 		assert.ok(output.some((line) => JSON.parse(line).id === (request.type === "prompt" ? "history" : "test")), stderr);
 		return output.join("\n");
 	};
-	assert.match(await rpc({ type: "get_commands" }), /"name":"review"/);
+	const commands = await rpc({ type: "get_commands" });
+	assert.match(commands, /"name":"review"/);
+	assert.doesNotMatch(commands, /"name":"exit"/);
 	assert.match(await rpc({ type: "prompt", message: `/review --commit ${target}` }), /Commit review is available in the Codey terminal, not in RPC/);
 	assert.equal(existsSync(log), false);
 	assert.doesNotMatch(await rpc({ type: "get_commands" }, ["--no-extensions"]), /"name":"review"/);
@@ -181,7 +187,7 @@ ModelRegistry.prototype.complete = async function (model, context, options) {
 		]);
 		assert.doesNotMatch(output, /"type":"message_end"/);
 		assert.match(output, /"disposition":"handled"/);
-		const { context, maxTokens } = JSON.parse(readFileSync(log, "utf8"));
+		const { context, maxTokens } = requests().at(-1);
 		assert.deepEqual(context.tools, []);
 		assert.equal(maxTokens, 4096);
 		assert.match(context.systemPrompt, /untrusted data/);
@@ -200,10 +206,30 @@ ModelRegistry.prototype.complete = async function (model, context, options) {
 		}
 		assert.doesNotMatch(content, /DO_NOT_SEND_THIS/);
 	}
+	assert.equal(requests().length, 2);
 	rmSync(log);
+	const before = snapshot();
+	const notifications = reviewNotifications(await rpc({ type: "prompt", message: "/review" }));
+	assert.deepEqual(snapshot(), before);
+	const calls = requests();
+	assert.ok(calls.length >= 3);
+	const count = calls.length - 1;
+	assert.match(notifications[1], new RegExp(`Review split into ${count} batches`));
+	assert.match(notifications.at(-3), /Summarizing/);
+	assert.equal(notifications.at(-2), "Merged findings");
+	assert.equal(notifications.at(-1), "<< Code review finished >>");
+	assert.ok(calls.every(({ context }) => context.tools.length === 0 && context.messages.length === 1));
+	const sent = calls.slice(0, -1).flatMap(({ context }) => JSON.parse(context.messages[0].content));
+	const { patches } = await collectDiff(cwd, {}, new AbortController().signal);
+	assert.deepEqual(sent.map(({ patch }) => patch).join(""), patches.map(({ patch }) => patch).join(""));
+	const summary = calls.at(-1).context.messages[0].content;
+	assert.doesNotMatch(summary, /oversized|DO_NOT_SEND_THIS|unexpected.txt/);
+	assert.equal(JSON.parse(summary).length, count);
+	rmSync(log);
+	write("oversized-untracked.txt", "x".repeat(4 * 1024 * 1024 + 1));
 	for (const [command, scope, error] of [
 		["/review missing-base", "commits since merge base with missing-base", /No local or remote-tracking branch/],
-		["/review", "current changes", /64 KiB review limit/],
+		["/review", "current changes", /4 MiB collection limit/],
 	]) {
 		const notifications = reviewNotifications(await rpc({ type: "prompt", message: command }));
 		assert.equal(notifications.length, 3);

@@ -4,6 +4,18 @@
 
 `codey --help` and `codey auth --help` use the Codey command name and effective directory. Internal `APP_NAME` remains `pi`: the interactive interface, other subcommand help and OAuth may still display Pi. MCP's automatic choice between client metadata documents and dynamic client registration remains Pi's original behavior.
 
+## 普通交互终端
+
+直接运行 `codey`。宽屏显示像素山景，窄屏收起插画；已有对话不再显示欢迎区。设置 `quietStartup: "header"` 可保留欢迎区但收起 Pi 的资源清单，设为 `true` 可隐藏两者。
+
+- `Ctrl+O` 展开或收起工具详情和欢迎区帮助。输入首词时可用 `$` 补全技能，确认后写入原生 `/skill:名称`。
+- `/tasks` 查看本轮最近一次任务更新，只读。开始新一轮或切换会话后清空。
+- `/exit` 和 `/quit` 都会正常退出终端，保留原有会话恢复提示。
+- `/codey-model [关键词]` 搜索当前可用模型。用上下键选择，Tab 切换设置，左右键调整，Enter 应用，Esc 取消。支持加速的 ChatGPT OAuth 模型可请求下一轮速度，以服务商回执为准。
+- `/model`、`Ctrl+L`、`/mcp`、权限确认及凭据输入仍由 Pi 处理。以上为默认按键，提示跟随快捷键配置。
+
+`CODEY_TUI=0 codey` 可单次恢复原生界面，不必停用其他扩展。外观扩展不用于打印、RPC、ACP 或独立沙箱终端。
+
 ## User directories and explicit sharing
 
 For project configuration, Codey uses `.codey/` in the working directory. If it is absent, Codey uses the entire legacy `.pi/` directory instead. Both layouts require the same project trust decision. When both are present, only `.codey/` is loaded, even if it is empty. `.agents/skills/` discovery is unchanged.
@@ -197,7 +209,7 @@ node codey/hydrate-model-data.mjs
 ./codey/bin/codey --version
 ./codey/bin/codey --pi-version
 PI_OFFLINE=1 ./codey/bin/codey --help
-node --test codey/test/*.test.mjs
+node --import ./packages/coding-agent/src/experimental/source-resolver.ts --test codey/test/*.test.mjs
 npm run check
 ```
 
@@ -245,9 +257,11 @@ Run `/review --interactive` in the ordinary or macOS sandbox terminal to choose 
 
 Run `/review --commit <full-sha>` in the ordinary or macOS sandbox terminal to review one local non-merge commit. Supply the full 40-character SHA. Codey compares the selected commit with its parent, or with the empty tree for a root commit. It reads no staged, unstaged or untracked changes. Native Auto RPC clients can use the same syntax after detecting `get_state.codeyCommitReviewVersion: 1`.
 
-The command sends one request to your selected model. The terminal conversation shows when review starts, the findings by priority with file and line references, and when review finishes. RPC clients receive the same updates as notifications. Press Esc (or your configured interrupt key) to cancel a running terminal review. Review input is limited to 64 KiB of diff and 100 untracked files. Ignored files, submodule contents, non-regular untracked files and binary contents are outside the review. Large changes are rejected with an explanation so you can narrow the review.
+Codey estimates the input budget from the selected model's context window, reserving space for its reply and token-count differences. A patch that fits takes one request. Larger patches are split by file, hunk or line, with file and line positions for continuations. If an unresolved merge conflict produces a combined diff that cannot fit in one batch, Codey stops before sending any patch. Resolve the conflict or select a larger context. Codey reports progress, reviews the batches in order, then asks the same model to merge the findings. Cross-batch interactions can be missed. If the reports do not fit or summarization fails, Codey shows the individual reports instead.
 
-The selected model receives the patch as data, without conversation history, tools or an execution loop. Codey collects the patch with fixed read-only Git commands. The findings can be stored in the normal session transcript. The review request and transcript entries stay outside later model turns, and the command leaves the worktree and index untouched. The patch can include unpublished code or secrets in changed files, and the selected provider may charge for the request. Offline mode blocks the model request. Disable the built-in command with `--no-extensions` or `-builtin:codey-review` in the `extensions` setting.
+Press Esc (or your configured interrupt key) to cancel. RPC clients receive progress and results as notifications. A failed batch stops the review and indicates incomplete coverage. To bound local resources and charges, ordinary Codey refuses more than 4 MiB of diff, an untracked file over 4 MiB, more than 100 untracked files, or more than 16 review batches before sending any patch. Ignored files, submodule contents, non-regular untracked files and binary contents are outside the review. The [macOS sandbox](sandbox/macos/README.md) has separate collection limits.
+
+The selected model receives the patch as data, without conversation history, tools or an execution loop. Codey collects the patch with fixed read-only Git commands. The findings can be stored in the normal session transcript. The review request and transcript entries stay outside later model turns, and the command leaves the worktree and index untouched. The patch can include unpublished code or secrets in changed files, and the selected provider may charge for each batch and the summary, even if the review fails or you cancel it. Offline mode blocks model requests. Disable the built-in command with `--no-extensions` or `-builtin:codey-review` in the `extensions` setting.
 
 ## Offline custom-provider discovery
 

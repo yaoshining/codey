@@ -81,7 +81,7 @@ export function describeProviderModels(profile) {
 	const configuredBudgets = new Set();
 	// Pi's model selector can display a model label alongside the canonical provider ID.
 	const models = profile.models.map((id) => {
-		const { contextWindow, maxTokens } = modelLimitSettings(profile, id);
+		const { contextWindow, maxTokens, maxInputTokens } = modelLimitSettings(profile, id);
 		if (contextWindow.source !== "Unknown · compatibility default" || maxTokens.source !== "Unknown · compatibility default") {
 			configuredBudgets.add(id);
 		}
@@ -89,13 +89,16 @@ export function describeProviderModels(profile) {
 		const thinkingLevelMap = levels && Object.fromEntries(
 			THINKING_LEVEL_OPTIONS.filter((level) => level !== "off").map((level) => [level, levels.includes(level) ? level : null]),
 		);
-		return {
+		const model = {
 			api: profile.api, provider: profile.id, id, name: displayName === profile.id ? id : `${displayName}/${id}`,
 			// Pi RPC serializes these descriptors directly. Supply the URL only to the private adapter.
 			baseUrl: "", reasoning: Boolean(levels), ...(levels ? { thinkingLevelMap } : {}),
 			input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			contextWindow: contextWindow.value, maxTokens: maxTokens.value,
 		};
+		// Preserve the separate review input ceiling without changing Pi's RPC model JSON.
+		if (maxInputTokens.value) Object.defineProperty(model, "maxInputTokens", { value: maxInputTokens.value });
+		return model;
 	});
 	return { models, configuredBudgets };
 }

@@ -34,9 +34,9 @@ def run(binary):
         def launch(args):
             return pexpect.spawn(binary, args, cwd=project, env=env, encoding="utf-8", timeout=30, dimensions=(50, 160))
 
-        def quit_terminal(tty):
+        def quit_terminal(tty, command):
             time.sleep(.4)
-            tty.send("/quit")
+            tty.send(command)
             time.sleep(.15)
             tty.send("\r")
 
@@ -46,7 +46,7 @@ def run(binary):
             assert argv == [*resume, "--no-tools"], argv
             assert base64.b64decode(tty.match[2]).decode() == str(project)
             tty.expect_exact("\x1b[?2026l")
-            quit_terminal(tty)
+            quit_terminal(tty, "/quit")
             tty.expect_exact("To resume this session:")
             tty.expect(r"\r?\n([^\r\n]+)")
             assert shlex.split(tty.match[1]) == resume
@@ -54,8 +54,14 @@ def run(binary):
         with launch(argv[1:]) as reopened:
             reopened.expect_exact("CODEY_RESUME_FIXTURE")
             reopened.expect_exact("\x1b[?2026l")
-            quit_terminal(reopened)
+            quit_terminal(reopened, "/exit")
+            reopened.expect_exact("To resume this session:")
             reopened.expect(pexpect.EOF)
+        with launch([*argv[1:], "--no-extensions"]) as bare:
+            bare.expect_exact("CODEY_RESUME_FIXTURE")
+            quit_terminal(bare, "/exit")
+            bare.expect_exact("To resume this session:")
+            bare.expect(pexpect.EOF)
         assert not (home / ".pi").exists()
         print("PASS: Codey branded OSC and exit resume, effective profile, original tool flag, and replayed session.")
 

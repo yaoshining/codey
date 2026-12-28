@@ -24,6 +24,45 @@ def items():
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
+def terminal_picker(binary, workspace, env):
+    import pexpect
+
+    flags = ["--offline", "--no-mcp", "--no-approve", "--no-session", "--provider", codex,
+             "--model", model, "--thinking", "low"]
+    before = len(items())
+    with pexpect.spawn(binary, flags, cwd=str(workspace), env={**env, "TERM": "xterm-256color"},
+                       encoding="utf-8", timeout=24, dimensions=(24, 80)) as tty:
+        tty.expect_exact("描述你想完成的任务")
+        tty.send("/codey-service-tier ultrafast\r")
+        tty.expect_exact("请求 Ultrafast")
+        tty.send("/codey-model " + astra + "\r")
+        tty.expect_exact("下轮速度")
+        tty.send("\x1b")
+        tty.expect_exact("描述你想完成的任务")
+        tty.send("/codey-model " + model + "\r")
+        tty.expect_exact("[Ultrafast]")
+        tty.send("\x1b")
+        tty.expect_exact("描述你想完成的任务")
+        assert len(items()) == before
+
+        tty.send("/codey-model " + astra + "\r")
+        tty.expect_exact("下轮速度")
+        tty.send("\t\x1b[C\t\x1b[C")
+        tty.expect_exact("[Fast]")
+        tty.send("\r")
+        tty.expect_exact("请求 Fast")
+        tty.send("Use the selected tier\r")
+        tty.expect_exact("confirmed Fast")
+        tty.expect_exact("输入下一条消息")
+        assert items()[before:] == [{"model": astra, "tier": "priority", "reasoning": "medium"}]
+        tty.send("Next turn\r")
+        tty.expect_exact("Synthetic speed response")
+        assert items()[before + 1:] == [{"model": astra, "reasoning": "medium"}]
+        tty.send("/quit\r")
+        tty.expect(pexpect.EOF)
+    print("PASS: terminal picker preview, cancellation, OAuth speed, model switch and one-turn reset")
+
+
 def invoke(binary, args, workspace, env, native=False):
     with Rpc(binary, args, workspace, env) as rpc:
         state = rpc.request("get_state")
@@ -118,6 +157,8 @@ with tempfile.TemporaryDirectory(prefix="codey-speed-") as temp:
         assert items() == []
     auth.write_text(original)
     invoke(binary, rpc_args, workspace, fixture_env)
+    if "--terminal" in sys.argv[2:]:
+        terminal_picker(binary, workspace, fixture_env)
     if sys.platform == "darwin":
         # The shipping launcher intentionally strips NODE_OPTIONS. Invoke its exact host module
         # with an out-of-band test preload, and still use a real Apple Seatbelt worker.

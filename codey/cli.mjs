@@ -11,6 +11,7 @@ import customProviders from "./extensions/provider-ui.mjs";
 import review from "./extensions/review.mjs";
 import taskList from "./extensions/task-list.mjs";
 import toolSearchStatus from "./extensions/tool-search-status.mjs";
+import codeyTui from "./extensions/tui.mjs";
 import worktree from "./extensions/worktree.mjs";
 import { runWorktree } from "./worktree.mjs";
 
@@ -50,11 +51,30 @@ if (args.length === 1 && args[0] === "--pi-version") {
 	await launch(args);
 }
 
+// Like /quit, the terminal alias is available even without the Codey appearance or other extensions.
+function exitAlias(pi) {
+	pi.on("session_start", (_event, ctx) => {
+		if (ctx.mode !== "tui" || pi.getCommands().some(({ name, source }) => source === "extension" && name === "exit")) return;
+		pi.registerCommand("exit", {
+			description: "退出 Codey（同 /quit）",
+			handler: async (args, ctx) => {
+				if (args.trim()) return ctx.ui.notify("Usage: /exit", "warning");
+				if (!ctx.isIdle()) {
+					ctx.abort();
+					await ctx.waitForIdle();
+				}
+				ctx.shutdown();
+			},
+		});
+	});
+}
+
 async function launch(args, projectTrustFactory) {
 	setupCli();
 	await main(args, {
 		branding,
 		extensionFactories: [
+			{ name: "codey-exit", factory: exitAlias, hidden: true },
 			...(projectTrustFactory ? [{ name: "codey-worktree-trust", factory: projectTrustFactory, hidden: true }] : []),
 			{ name: "codey-ask-user", factory: askUser, builtin: true },
 			{ name: "codey-codex-speed", factory: codexSpeed, builtin: true },
@@ -65,6 +85,7 @@ async function launch(args, projectTrustFactory) {
 			{ name: "codey-task-list", factory: taskList, builtin: true },
 			{ name: "codey-tool-search-status", factory: toolSearchStatus, builtin: true },
 			{ name: "codey-worktree", factory: worktree, builtin: true, replaceable: true },
+			{ name: "codey-tui", factory: codeyTui, builtin: true, replaceable: true },
 		],
 	});
 }

@@ -160,12 +160,17 @@ def run(binary, native, terminal, acp=False, adapter=None):
 
             with pexpect.spawn(binary, flags[2:], cwd=str(project), env={**env, "TERM": "xterm-256color"},
                                encoding="utf-8", timeout=24, dimensions=(38, 136)) as tty:
-                tty.expect_exact("Ask a question or describe a change.")
+                tty.expect_exact("描述你想完成的任务")
                 tty.send("first fixture\r")
                 tty.expect_exact("[>] Inspect inputs")
                 tty.expect_exact("[>] Implement")
                 tty.expect_exact("[x] Verify")
                 tty.expect_exact("FIXTURE_FINISHED")
+                tty.send("/tasks\r")
+                tty.expect_exact("任务进度")
+                tty.expect_exact("[x] Verify")
+                tty.send("\x1b")
+                tty.expect_exact("输入下一条消息")
                 tty.send("/quit\r")
                 tty.expect(pexpect.EOF)
         server.shutdown()

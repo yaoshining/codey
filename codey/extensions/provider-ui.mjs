@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Input, truncateToWidth } from "@earendil-works/pi-tui";
+import { selectAction } from "../tui/panel.mjs";
 import { getAgentDir } from "../../packages/coding-agent/src/config.ts";
 import { authentication, discoverModelLimits, discoverModels, modelInfoUrl, protocols, providerFromProfile, supportedEffortValues, validModelId } from "./provider-protocols.mjs";
 import { customProviderBuiltinIds } from "./provider-catalog.mjs";
@@ -261,7 +262,8 @@ export default function customProviders(pi) {
 	async function applyActiveLimits(ctx, id, provider) {
 		if (ctx.model?.provider !== id) return true;
 		const next = provider.getModels().find((model) => model.id === ctx.model.id);
-		return !next || (next.contextWindow === ctx.model.contextWindow && next.maxTokens === ctx.model.maxTokens) || await pi.setModel(next);
+		return !next || (next.contextWindow === ctx.model.contextWindow && next.maxTokens === ctx.model.maxTokens &&
+			next.maxInputTokens === ctx.model.maxInputTokens) || await pi.setModel(next);
 	}
 	const errors = [];
 	try {
@@ -288,7 +290,11 @@ export default function customProviders(pi) {
 				if (!store) throw new Error("The wizard needs the default ~/.codey/agent outside the workspace.");
 				const existing = store.list().entries.filter(({ profile }) => !builtins.has(profile.id));
 				const actions = ["Add provider", ...(existing.length ? ["Edit provider or models", "Replace API key", "Rename display name", "Delete provider", "Configure model reasoning", "Configure model limits"] : [])];
-				const action = await ui.select("Custom providers", actions);
+				const action = await selectAction(ctx, "Custom providers", actions, {
+					command: "/provider", heading: "自定义提供方",
+					labels: ["添加提供方", "编辑提供方或模型", "更换 API 密钥", "重命名", "删除提供方", "配置推理深度", "配置模型限额"],
+					note: `已保存 ${existing.length} 个自定义提供方。保存配置并不代表已验证连接。`,
+				});
 				if (action === undefined) return;
 				const adding = action === "Add provider";
 				const name = adding ? await ui.input("New provider name") : await ui.select("Choose saved provider", existing.map(({ profile }) => providerLabel(profile)));

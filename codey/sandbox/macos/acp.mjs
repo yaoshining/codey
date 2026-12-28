@@ -7,6 +7,7 @@ import { DEFAULT_THINKING_LEVEL } from "../../../packages/coding-agent/src/core/
 import { customQuestionAnswer, questionAsText } from "../../extensions/ask-user.mjs";
 import { planTextLimit } from "../../extensions/plan.mjs";
 import { taskListSnapshot, taskListTool } from "../../extensions/task-list.mjs";
+import { ReviewError } from "../../review-batches.mjs";
 import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.mjs";
 import { codeyVersion } from "../../version.mjs";
@@ -458,6 +459,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		try {
 			const { notice } = await streamReview({
 				sandbox, runtime, model, signal: controller.signal, base, commit,
+				onProgress: (message) => emit(`${message}\n\n`),
 				onDelta(delta) {
 					const next = appendReviewDelta(report, delta);
 					const text = next.slice(report.length).replace(/\0$/, "");
@@ -472,7 +474,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			if (current.cancelled) emit("\n\nCode review canceled.");
 			else {
 				const message = error?.message;
-				const reason = ["The model request failed.", unsupportedReviewCheckout, missingReviewBranch,
+				const reason = error instanceof ReviewError || [unsupportedReviewCheckout, missingReviewBranch,
 					missingReviewAncestor, missingReviewCommit, mergeReviewCommit].includes(message)
 					? message : "Could not collect or review changes within the sandbox limits.";
 				emit(`\n\n${reason}`);

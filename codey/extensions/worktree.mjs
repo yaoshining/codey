@@ -6,6 +6,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { getDefaultSessionDir, SessionManager } from "../../packages/coding-agent/src/core/session-manager.ts";
 import { copyToClipboard, readClipboardText } from "../../packages/coding-agent/src/utils/clipboard.ts";
 import { styleInfo } from "../branding.mjs";
+import { selectAction } from "../tui/panel.mjs";
 import { createCheckout, deleteManagedWorktree, listManagedWorktrees } from "../worktree.mjs";
 
 const noticeEntry = "codey-worktree-cwd";
@@ -38,7 +39,11 @@ export default function worktree(pi) {
 				return;
 			}
 			try {
-				const choice = await ctx.ui.select("Worktrees", [continueChoice, newChoice, browseChoice]);
+				const choice = await selectAction(ctx, "Worktrees", [continueChoice, newChoice, browseChoice], {
+					command: "/worktree", heading: "工作树",
+					labels: ["新建并复制当前对话", "新建并开始空白对话", "浏览已有工作树"],
+					note: "从 HEAD 新建工作树。未提交的改动和原会话保留在原目录。",
+				});
 				if (choice === browseChoice) await browse(ctx);
 				else if (choice === continueChoice || choice === newChoice) {
 					requireStoredSession(ctx);

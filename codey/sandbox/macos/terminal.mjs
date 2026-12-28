@@ -43,7 +43,8 @@ run offline in Seatbelt. A model can request one HTTPS read for your approval.
 Model requests run on the host.
 Plan: /plan [task] to explore read-only, /plan execute to confirm leaving Plan, /plan cancel to discard.
 Review: /review [local-branch], /review --commit <full-sha>, /review --interactive to choose a scope.
-Other terminal commands: /worktree, /help, /quit, !command, !!command.`;
+Patches can include secrets. Large reviews may use multiple paid model requests.
+Other terminal commands: /worktree, /help, /quit or /exit, !command, !!command.`;
 const loginGuidance = "Exit with /quit, run regular codey and use /login there, then reopen this sandbox.";
 const noModel = `No models available. ${loginGuidance}`;
 
@@ -393,7 +394,7 @@ async function reviewChanges(sandbox, runtime, model, signal, base, commit) {
 		let wroteText = false;
 		let notice;
 		try {
-			({ notice } = await streamReview({ sandbox, runtime, model, signal, base, commit, onDelta(value) {
+			({ notice } = await streamReview({ sandbox, runtime, model, signal, base, commit, onProgress: console.log, onDelta(value) {
 				const delta = display(value);
 				if (!delta) return false;
 				process.stdout.write(delta);
@@ -416,7 +417,7 @@ async function readCommands(state, home, runtime, model, input, createSession, a
 	console.log(`Codey macOS sandbox (workspace-write): ${display(root)}`);
 	if (model) console.log(`Model: ${display(model.provider)}/${display(model.id)}`);
 	else console.error(noModel);
-	console.log("Shell and file tools are offline. HTTPS reads require approval or a project domain grant. Type /help or /quit.");
+	console.log("Shell and file tools are offline. HTTPS reads require approval or a project domain grant. Type /help for commands, /quit or /exit to close.");
 	let active;
 	input.once("close", () => active?.abort());
 	input.on("SIGINT", () => {
@@ -469,7 +470,7 @@ async function readCommands(state, home, runtime, model, input, createSession, a
 		input.prompt();
 		for await (const line of input) {
 			const text = line.trim();
-			if (text === "/quit") break;
+			if (text === "/quit" || text === "/exit") break;
 			active = new AbortController();
 			const interactiveReview = /^\/review[ \t]+/.test(text) && text.slice("/review".length).trim() === interactiveReviewOption;
 			try {
