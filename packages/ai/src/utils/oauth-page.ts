@@ -1,4 +1,13 @@
-const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" aria-hidden="true"><path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/><path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/><path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z"/></svg>`;
+const PI_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" aria-hidden="true"><path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/><path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/><path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z"/></svg>`;
+
+// Codey uses its existing product mark; keep Pi's upstream default for other callers.
+const CODEY_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title"><title id="title">Codey</title><rect x="6" y="6" width="244" height="244" rx="56" fill="#151B24"/><rect x="7" y="7" width="242" height="242" rx="55" fill="none" stroke="#465266" stroke-width="2"/><path d="M155 79a57 57 0 1 0 0 98" fill="none" stroke="#F2F5F8" stroke-width="18" stroke-linecap="round"/><path d="m154 105 28 23-28 23" fill="none" stroke="#FFB865" stroke-width="17" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+let pageBrand: "pi" | "codey" = "pi";
+
+/** Select the built-in, static OAuth page mark for the current CLI client. */
+export function setOAuthPageBrand(brand: "pi" | "codey"): void {
+	pageBrand = brand;
+}
 
 function escapeHtml(value: string): string {
 	return value
@@ -86,7 +95,7 @@ export interface OAuthPageOptions {
 	details?: string;
 }
 
-/** Renders the OAuth landing page with Pi's logo and the given texts. */
+/** Renders the OAuth landing page with the selected CLI mark and escaped texts. */
 export function oauthPageHtml(options: OAuthPageOptions): string {
 	const title = escapeHtml(options.title);
 	const heading = escapeHtml(options.heading);
@@ -104,7 +113,7 @@ export function oauthPageHtml(options: OAuthPageOptions): string {
 </head>
 <body>
   <main>
-    <div class="logo">${LOGO_SVG}</div>
+    <div class="logo">${pageBrand === "codey" ? CODEY_LOGO_SVG : PI_LOGO_SVG}</div>
     <h1>${heading}</h1>
     <p>${message}</p>
     ${details ? `<div class="details">${details}</div>` : ""}

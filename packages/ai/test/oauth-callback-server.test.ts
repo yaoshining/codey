@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "../src/auth/oauth/callback-server.ts";
 import type { AuthPrompt, ProviderAuthInteraction } from "../src/auth/types.ts";
+import { setOAuthPageBrand } from "../src/utils/oauth-page.ts";
 
 const nativeFetch = globalThis.fetch;
 
@@ -49,6 +50,7 @@ describe.sequential("OAuth callback server", () => {
 
 	afterEach(() => {
 		for (const server of servers.splice(0)) server.close();
+		setOAuthPageBrand("pi");
 	});
 
 	it("ignores stray requests and resolves with the completed code", async () => {
@@ -77,6 +79,22 @@ describe.sequential("OAuth callback server", () => {
 		expect(success.body).toContain('fill="#4D9ABF"');
 		expect(success.body).toContain('fill="#F1BE58"');
 		await expect(server.wait()).resolves.toBe("completed:the-code");
+	});
+
+	it("uses Codey branding on both callback success and error pages when selected", async () => {
+		setOAuthPageBrand("codey");
+		const server = await start<string>();
+		const failure = await page(await nativeFetch(callbackUrl(server.redirectUri, { code: "c", state: "wrong" })));
+		const success = await page(await nativeFetch(callbackUrl(server.redirectUri, { code: "c", state: "expected-state" })));
+		for (const result of [failure, success]) {
+			expect(result.body).toContain("<title id=\"title\">Codey</title>");
+			expect(result.body).toContain('stroke="#FFB865"');
+			expect(result.body).toContain('fill="#151B24"');
+			expect(result.body).not.toContain('fill="#F09082"');
+		}
+		expect(failure.status).toBe(400);
+		expect(success.status).toBe(200);
+		await expect(server.wait()).resolves.toBe("completed:c");
 	});
 
 	it("uses the redirect host and skips the state check when none is expected", async () => {
