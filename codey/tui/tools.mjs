@@ -33,7 +33,12 @@ export function compactTool(name, label, base) {
 			state.nativeCall = base.renderCall(args, theme, { ...context, lastComponent: state.nativeCall });
 			return state.nativeCall;
 		},
-		renderResult(result, options, theme, context) {
+		renderResult(result, options, theme, ctx) {
+			// Pi 的图片转换和缩放失败只有文本提示；仅在渲染时走错误路径，否则原生折叠态也会隐藏原因。
+			const part = result.content[0];
+			const omitted = name === "read" && result.content.length === 1 && part.type === "text" &&
+				/^Read image file .+ \[image\/[\w.+-]+\]\n\[Image omitted: [^\n]+\]$/s.test(part.text);
+			const context = omitted ? { ...ctx, isError: true } : ctx;
 			const { state, isError } = context;
 			const details = result.details;
 			const delegate = options.expanded || options.isPartial;

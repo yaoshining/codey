@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { createReadToolDefinition } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, Text, visibleWidth } from "@earendil-works/pi-tui";
 import { KeybindingsManager } from "../../packages/coding-agent/src/core/keybindings.ts";
 import { getEditorTheme, getThemeByName, initTheme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
@@ -191,6 +192,24 @@ test("tool summaries defer streaming, errors, truncation, images and expanded de
 	assert.match(view(body.render(80), 80), /订单.ts.*\+2 +-1[\s\S]+\+2 新内容/);
 });
 
+test("a text-only image failure shows the native reason, not a successful read count", async () => {
+	const tool = createReadToolDefinition(process.cwd(), { operations: {
+		async access() {}, async detectImageMimeType() { return "image/bmp"; },
+		async readFile() { return Buffer.from("invalid bitmap"); },
+	} });
+	const read = compactTool("read", "Read", tool);
+	const ctx = { args: { path: "broken.bmp" }, outputPad: 1, state: {}, isError: false };
+	const result = await tool.execute("broken", ctx.args);
+	const render = (value) => view(read.renderResult(value, {}, theme, ctx).render(120), 120);
+	const failure = render(result);
+	assert.match(failure, /!.*Read.*broken\.bmp[\s\S]+Image omitted: could not be converted/);
+	assert.doesNotMatch(failure, /✓|\[ok\]|2 行/);
+	assert.equal(ctx.isError, false);
+	const text = "Read image file photo [image/png]\n[Image omitted: could not be resized below the inline image size limit.]";
+	assert.match(render({ content: [{ type: "text", text }] }), /Image omitted: could not be resized/);
+	assert.match(render({ content: [{ type: "text", text: "Example:\n" + text }] }), /3 行/);
+});
+
 test("only successful top-level task receipts update the widget; prompts hide it and a new turn clears it", () => {
 	const hooks = new Map();
 	let widget;
@@ -323,6 +342,42 @@ test("fixed menus preserve original action values, cancellation and the unstyled
 	selectAction(ctx, "Menu", choices, { ...opts, signal: interrupted.signal });
 	interrupted.abort();
 	assert.equal(result, undefined);
+});
+
+test("short menus scroll with the selection, keep warnings visible and resize without changing the action", () => {
+	const tui = screen(10);
+	const choices = ["Add", "Edit", "Replace", "Rename", "Delete", "Reasoning", "Limits"];
+	const labels = ["添加", "编辑", "更换", "重命名", "删除", "配置推理深度", "配置模型限额"];
+	let menu, result;
+	const ui = { custom(factory) { menu = factory(tui, theme, keys, (value) => { result = value; }); } };
+	enableMenus(ui, { getGitBranch: () => "main" });
+	selectAction({ ui }, "Custom providers", choices, {
+		command: "/provider", heading: "自定义提供方", labels, note: "保存配置并不代表已验证连接。",
+	});
+	function render(width) {
+		const lines = menu.render(width);
+		assert.ok(lines.length <= Math.max(1, tui.terminal.rows - 2));
+		return view(lines, width);
+	}
+	const visible = render(78).split("\n").filter((row) => labels.some((label) => row.includes(label))).length;
+	assert.ok(visible > 0 && visible < choices.length);
+	menu.handleInput("\x1b[6~");
+	assert.ok(render(78).includes("> " + labels[visible]));
+	menu.handleInput("\x1b[5~");
+	for (const label of labels) {
+		const text = render(78);
+		assert.ok(text.includes("> " + label));
+		assert.match(text, /保存配置并不代表已验证连接。/);
+		menu.handleInput("\x1b[B");
+	}
+	tui.terminal.rows = 5;
+	assert.match(render(30), /> 配置模型限额/);
+	tui.terminal.rows = 24;
+	assert.match(render(78), /添加[\s\S]+> 配置模型限额/);
+	menu.handleInput("\x1b[A");
+	assert.match(render(78), /> 配置推理深度/);
+	menu.handleInput("\r");
+	assert.equal(result, "Reasoning");
 });
 
 test("quiet or resumed sessions omit the header; prompts pause the indicator without losing active tools", (t) => {

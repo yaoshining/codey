@@ -23,8 +23,8 @@ export function reviewBatches(model, patches) {
 	let entries = [];
 	let size = 2; // JSON 数组的方括号
 	for (const { kind, patch } of patches) {
-		// 普通 Git 一次返回多个文件；Seatbelt 已按文件收集。正文行有 +/-/空格前缀。
-		for (const file of patch.split(/(?<=\n)(?=diff --git )/)) {
+		// 普通 Git 一次返回多个文件，未解决的冲突有独立的 combined diff 文件头。
+		for (const file of patch.split(/(?<=\n)(?=diff --(?:git|cc|combined) )/)) {
 			for (const entry of fileFragments(kind, file, limit - 2)) {
 				const length = Buffer.byteLength(entry);
 				if (entries.length && size + 1 + length > limit) {
@@ -53,6 +53,10 @@ function* fileFragments(kind, patch, limit) {
 	if (Buffer.byteLength(whole) <= limit) {
 		yield whole;
 		return;
+	}
+	// 多个父版本各有一列标记和行号，不能套用统一 diff 的续片位置。
+	if (/^diff --(?:cc|combined) /.test(patch)) {
+		throw new ReviewError("Cannot split a combined diff. Resolve the merge conflicts or choose a larger context.");
 	}
 	const firstHunk = patch.indexOf("\n@@ ");
 	const header = patch.slice(0, firstHunk < 0 ? patch.indexOf("\n") + 1 : firstHunk + 1);
@@ -93,7 +97,8 @@ function fragmentEnd(patch, start, room, bodyStart) {
 function advancePosition(position, patch, offset, end) {
 	// 新片段从 @@ 开始时，位置取新 hunk 的行号，而不是上一个 hunk 的末尾。
 	while (offset <= end) {
-		const marker = patch[offset];
+		// diff.suppressBlankEmpty 省略空白上下文行的空格前缀，仍需同时推进两侧行号。
+		const marker = patch[offset] === "\n" ? " " : patch[offset];
 		if (!position.continuedLine && marker === "@") {
 			const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(patch.slice(offset));
 			if (match) {
