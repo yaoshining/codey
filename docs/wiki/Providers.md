@@ -4,6 +4,21 @@
 
 在普通 `codey` 中运行 `/login`，从菜单列出的服务商中选择账户登录或 API key 登录。已有账户登录和 API key 由 Codey 本地保管。运行 `/model` 选择可用模型。`/logout` 移除已保存凭据，环境变量提供的密钥继续生效。
 
+## 华为 DevEco（Codey 0.2.0）
+
+原生 Huawei DevEco provider 的 ID 是 `deveco`。它与 `opencode` 或 `deepseek` 下的同名模型不是同一个调用渠道。启用前必须在运行 Codey 的宿主进程配置 `CODEY_DEVECO_OAUTH_PROFILE`，列出你获授权的模型和能力。以下是已验收的 DeepSeek V4.1 Flash 模型配置示例；`cost` 是本地用量估算配置，示例数值不是华为报价，请依实际服务条款填写。不要自动承诺免费或账号一定有模型权限。
+
+```bash
+export CODEY_DEVECO_OAUTH_PROFILE='{"models":[{"id":"DeepSeek-V4.1-Flash-1214","name":"DeepSeek V4.1 Flash","reasoning":true,"input":["text","image"],"contextWindow":1000000,"maxTokens":131072,"cost":{"input":1,"output":1,"cacheRead":1,"cacheWrite":1}}]}'
+codey auth login deveco
+codey auth check --provider deveco --no-refresh
+codey --list-models deveco
+```
+
+登录会打开浏览器，由本人完成华为账号授权；账户真实权限和地区/实名条件由服务方验证。无需 ACP 或额外代理服务，不导入官方客户端的凭据。授权成功且目录中存在认可模型时，用 `/model` 选择 `[deveco]`，或运行 `codey --provider deveco --model DeepSeek-V4.1-Flash-1214`。若换了网关/登录配置，需要重新授权。可将非密钥 profile 配置加入自己的 shell 启动配置；从 Y3 启动时，也必须让实际运行 Codey 的宿主进程加载该配置。
+
+详情见 [DevEco Provider 配置](https://github.com/yaoshining/codey/blob/main/codey/docs/deveco-provider.md)。
+
 ## 用 `/provider` 添加或编辑连接
 
 在普通终端的 Codey 中运行 `/provider`。选择 **Add provider**，输入服务商名称，再选 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages。填网关提供的 Base URL，并独立选择 **API Key** 或 **No authentication**。默认使用 HTTPS，公网端点必须使用 HTTPS。数字回环地址 `127.0.0.1` 或 `[::1]` 的本地开发服务可以直接用 HTTP。

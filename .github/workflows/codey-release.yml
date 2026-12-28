@@ -40,7 +40,8 @@ jobs:
           node --input-type=module -e 'import fs from "node:fs"; import {codeyVersion} from "./codey/version.mjs"; import {releaseChangelog} from "./codey/sync-website-version.mjs"; releaseChangelog(fs.readFileSync("codey/CHANGELOG.md", "utf8"), codeyVersion);'
 
   package:
-    if: github.repository == 'yaoshining/codey' && !(github.event_name == 'workflow_dispatch' && inputs.sync_website_only)
+    # The expensive five-platform archive matrix is a formal release gate, not a PR gate.
+    if: github.repository == 'yaoshining/codey' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/codey-v')
     name: package (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
