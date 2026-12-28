@@ -6,7 +6,9 @@ import { TextDecoder } from "node:util";
 import { emptyReviewTree, missingReviewCommit, reviewCommitParent, validateReviewCommitSha } from "../../review-target.mjs";
 import { recentReviewCommits, reviewCommitChoices, reviewTargetLimit } from "../../review-picker.mjs";
 
-const limit = 64 * 1024;
+// Keep the existing worker's 1 MiB output boundary, including JSON escaping.
+const patchLimit = 1024 * 1024;
+const metadataLimit = 64 * 1024;
 const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const protectedPart = /^(?:\.git(?:-credentials)?|\.env(?:\..*|rc)?|\.ssh|\.aws|\.gnupg|\.codey|\.pi|\.kube|\.docker|\.netrc|\.npmrc|.*\.(?:pem|key|p12)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|auth\.json|credentials(?:\.json)?)$/i;
 const privateKey = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
@@ -195,7 +197,7 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base, c
 				mkdirSync(dirname(ref), { recursive: true });
 				writeFileSync(ref, `${headCommit}\n`);
 			}
-			const exclude = boundedFile(commonDir, "info/exclude", limit, { optional: true });
+			const exclude = boundedFile(commonDir, "info/exclude", metadataLimit, { optional: true });
 			if (exclude) {
 				mkdirSync(join(shadow, "info"));
 				writeFileSync(join(shadow, "info/exclude"), exclude);
@@ -209,7 +211,7 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base, c
 			GIT_NO_REPLACE_OBJECTS: "1",
 		};
 		const deadline = Date.now() + 15_000;
-		function run(args, { diff = false, mergeBase = false, missingObject = false, maxBuffer = limit } = {}) {
+		function run(args, { diff = false, mergeBase = false, missingObject = false, maxBuffer = metadataLimit } = {}) {
 			const timeout = deadline - Date.now();
 			if (timeout <= 0) throw new Error("Git took too long to collect the review.");
 			const cwd = committed || diff ? temp : workspace;
@@ -218,7 +220,7 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base, c
 				"-c", "core.fsmonitor=false", "-c", "protocol.allow=never", ...args,
 			], { cwd, env, timeout, maxBuffer, stdio: ["ignore", "pipe", "pipe"] });
 			if (missingObject && !result.error && result.status === 128) return Buffer.alloc(0);
-			if (result.error?.code === "ENOBUFS") throw new Error("The review exceeds its 64 KiB size limit.");
+			if (result.error?.code === "ENOBUFS") throw new Error("Git output exceeds the review collection limit.");
 			if (mergeBase && !result.error && result.status === 1 && !result.stderr?.length) throw new Error(missingReviewAncestor);
 			if (result.error || result.stderr?.length || (result.status !== 0 && !(diff && result.status === 1))) {
 				throw new Error("Git could not collect changes within the review boundary.");
@@ -272,15 +274,15 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base, c
 
 		function blob(hash, mode) {
 			if (!hash || mode === "000000") return;
-			if (Number(run(["cat-file", "-s", hash]).toString()) > limit) throw new Error("A Git blob exceeds the 64 KiB review limit.");
-			return textBlob(run(["cat-file", "blob", hash]));
+			if (Number(run(["cat-file", "-s", hash]).toString()) > patchLimit) throw new Error("A Git blob exceeds the 1 MiB review collection limit.");
+			return textBlob(run(["cat-file", "blob", hash], { maxBuffer: patchLimit }));
 		}
 		const patches = [];
-		let size = 0;
+		let size = Buffer.byteLength('{"patches":[]}\n');
 		for (const { kind, path, before, after, beforeMode, afterMode } of changes) {
 			const oldText = blob(before, beforeMode);
 			const newText = committed || kind === "Staged changes" ? blob(after, afterMode)
-				: afterMode === "000000" ? undefined : textBlob(boundedFile(workspace, path, limit));
+				: afterMode === "000000" ? undefined : textBlob(boundedFile(workspace, path, patchLimit));
 			const newMode = afterMode === "000000" ? undefined : afterMode;
 			const oldMode = beforeMode === "000000" ? undefined : beforeMode;
 			if (oldText === newText && oldMode === newMode) continue;
@@ -288,14 +290,15 @@ export function collectSandboxReview(workspace, git, tempRoot, expected, base, c
 			const right = newText === undefined ? "/dev/null" : "after";
 			if (oldText !== undefined) writeFileSync(join(temp, left), oldText);
 			if (newText !== undefined) writeFileSync(join(temp, right), newText);
-			const diff = decode.decode(run(["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", left, right], { diff: true }));
+			const diff = decode.decode(run(["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", left, right], { diff: true, maxBuffer: patchLimit }));
 			const hunk = diff.indexOf("\n@@ ");
 			const labels = [oldMode ? JSON.stringify(`a/${path}`) : "/dev/null", newMode ? JSON.stringify(`b/${path}`) : "/dev/null"];
 			const modeChange = oldMode === newMode ? "" : `\nFile mode: ${oldMode ?? "absent"} -> ${newMode ?? "absent"}`;
 			const patch = `--- ${labels[0]}\n+++ ${labels[1]}${modeChange}${hunk < 0 ? "" : diff.slice(hunk)}`;
-			size += Buffer.byteLength(patch);
-			if (size > limit) throw new Error("The Git patches exceed the 64 KiB review limit.");
-			patches.push({ kind, patch });
+			const entry = { kind, patch };
+			size += Buffer.byteLength(JSON.stringify(entry)) + (patches.length ? 1 : 0);
+			if (size > patchLimit) throw new Error("The Git patches exceed the 1 MiB review worker limit.");
+			patches.push(entry);
 		}
 		return patches;
 	} finally {

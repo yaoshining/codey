@@ -10,6 +10,7 @@ import { planTextLimit } from "../../extensions/plan.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { nativePlanSession, nativePlanVersion, parseNativePlan, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
+import { ReviewError } from "../../review-batches.mjs";
 import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { missingReviewAncestor, missingReviewBranch, unsupportedReviewCheckout } from "./review-git.mjs";
 import { appendReviewDelta, assistantTextEvents, parseSandboxReview, reviewReportEvents, reviewScope, streamReview } from "./review.mjs";
@@ -163,7 +164,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		let report = "";
 		let failure;
 		active.done = streamReview({
-			sandbox, runtime, model: selectedModel(), signal: reviewController.signal, base, commit,
+			sandbox, runtime, model: selectedModel(), signal: reviewController.signal, base, commit, onProgress: notify,
 			onDelta(value) {
 				const previousLength = report.length;
 				report = appendReviewDelta(report, value);
@@ -178,7 +179,7 @@ export async function runSandboxRpc({ workspace, home, runtime, launchPath, ephe
 		}, (error) => {
 			if (active.cancelled) return;
 			const message = error?.message;
-			const reason = message === "The model request failed." || message?.startsWith("No models available.") ||
+			const reason = error instanceof ReviewError || message?.startsWith("No models available.") ||
 				[unsupportedReviewCheckout, missingReviewBranch, missingReviewAncestor, missingReviewCommit, mergeReviewCommit].includes(message)
 				? message : `Could not collect or review ${base || commit ? "committed" : "current"} changes within the sandbox limits.`;
 			notify(reason, "error");

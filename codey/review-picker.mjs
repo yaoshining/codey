@@ -26,8 +26,8 @@ export function reviewCommitChoices(output) {
 	});
 }
 
-export async function chooseReviewScope({ select, input, targets }, signal) {
-	const scope = await select("Review scope", scopes);
+export async function chooseReviewScope({ select, selectScope = select, input, targets }, signal) {
+	const scope = await selectScope("Review scope", scopes);
 	signal.throwIfAborted();
 	if (!scope) return;
 	if (scope === scopes[0]) return {};

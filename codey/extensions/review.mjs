@@ -1,17 +1,21 @@
-// Review a bounded Git patch in a single model request with no callable tools.
+// Collect the complete Git patch before starting a read-only review without callable tools.
 import { execFile } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { promisify, stripVTControlCharacters } from "node:util";
+import { promisify } from "node:util";
 import { getKeybindings, Text } from "@earendil-works/pi-tui";
 import { styleReviewMarker } from "../branding.mjs";
-import { reviewSystemPrompt } from "../review-prompt.mjs";
+import { selectAction } from "../tui/panel.mjs";
+import { reviewText, runReview } from "../review-run.mjs";
 import { chooseReviewScope, interactiveReviewOption, isReviewBranchLabel, recentReviewCommits, reviewCommitChoices, reviewTargetLimit } from "../review-picker.mjs";
 import { emptyReviewTree, missingReviewCommit, parseReviewArgs, reviewScope, reviewCommitParent } from "../review-target.mjs";
 
 const exec = promisify(execFile);
 const reviewEntry = "codey-review";
-const limit = 64 * 1024;
+// Limit local collection independently of the selected model's per-request budget.
+const collectionLimit = 4 * 1024 * 1024;
+const metadataLimit = 64 * 1024;
+const tooLarge = "The Git diff exceeds the 4 MiB collection limit. Review a smaller change.";
 const diffOptions = [
 	"--no-ext-diff",
 	"--no-textconv",
@@ -27,6 +31,7 @@ export async function collectDiff(cwd, { base, commit, localOnly }, signal) {
 	const deadline = Date.now() + 15_000;
 	async function git(args, acceptedStatus, directory = cwd) {
 		signal.throwIfAborted();
+		const diff = args[0] === "diff" || args[0] === "diff-tree";
 		const timeout = deadline - Date.now();
 		if (timeout <= 0) throw new Error("Git took too long to collect the review diff.");
 		try {
@@ -34,7 +39,7 @@ export async function collectDiff(cwd, { base, commit, localOnly }, signal) {
 				cwd: directory,
 				env,
 				encoding: "utf8",
-				maxBuffer: limit,
+				maxBuffer: diff ? collectionLimit : metadataLimit,
 				timeout,
 				signal,
 			});
@@ -43,7 +48,7 @@ export async function collectDiff(cwd, { base, commit, localOnly }, signal) {
 		} catch (error) {
 			if (acceptedStatus !== undefined && error.code === acceptedStatus) return error.stdout;
 			if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-				throw new Error("The Git diff exceeds the 64 KiB review limit.");
+				throw new Error(diff ? tooLarge : "Git metadata exceeds the review safety limit.");
 			}
 			throw new Error(error.stderr?.trim() || error.message);
 		}
@@ -106,7 +111,7 @@ export async function collectDiff(cwd, { base, commit, localOnly }, signal) {
 	function add(kind, patch) {
 		if (!patch) return;
 		bytes += Buffer.byteLength(patch);
-		if (bytes > limit) throw new Error("The Git diff exceeds the 64 KiB review limit. Review a smaller change.");
+		if (bytes > collectionLimit) throw new Error(tooLarge);
 		patches.push({ kind, patch });
 	}
 	add("Staged changes", staged);
@@ -123,7 +128,7 @@ export async function collectDiff(cwd, { base, commit, localOnly }, signal) {
 			skipped++;
 			continue;
 		}
-		if (stat.size > limit) throw new Error("An untracked file exceeds the 64 KiB review limit.");
+		if (stat.size > collectionLimit) throw new Error(tooLarge);
 		add(
 			`Untracked file: ${path}`,
 			await git(["diff", "--no-index", ...diffOptions, "--", "/dev/null", `./${path}`], 1, root),
@@ -137,7 +142,7 @@ async function reviewTargets(cwd, kind, signal) {
 		? ["for-each-ref", `--count=${reviewTargetLimit}`, "--format=%(refname:lstrip=2)", "refs/heads/"]
 		: recentReviewCommits;
 	const command = exec("git", ["--no-pager", "--no-optional-locks", "--no-replace-objects", "-c", "protocol.allow=never", ...args], {
-		cwd, signal, encoding: "utf8", maxBuffer: limit, timeout: 10_000,
+		cwd, signal, encoding: "utf8", maxBuffer: metadataLimit, timeout: 10_000,
 		env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0" },
 	});
 	command.child.stdin.end();
@@ -152,7 +157,7 @@ export default function review(pi) {
 	// Custom entries render in the transcript and stay outside the model projection.
 	pi.registerEntryRenderer(reviewEntry, (entry, _options, theme) => {
 		if (typeof entry.data?.text !== "string") return;
-		const text = stripVTControlCharacters(entry.data.text);
+		const text = reviewText(entry.data.text);
 		return new Text(entry.data.phase === "report" ? text : styleReviewMarker(text, theme), 1, 1);
 	});
 	pi.on("session_shutdown", () => reviewController?.abort());
@@ -181,7 +186,7 @@ export default function review(pi) {
 			reviewController = controller;
 			let started = false;
 			function publish(phase, text) {
-				const message = stripVTControlCharacters(text);
+				const message = reviewText(text);
 				// T3's Pi RPC adapter displays notify events.
 				if (ctx.mode === "rpc") ctx.ui.notify(message, "info");
 				else pi.appendEntry(reviewEntry, { phase, text: message });
@@ -198,6 +203,11 @@ export default function review(pi) {
 					if (interactive) {
 						const options = { signal: controller.signal };
 						target = await chooseReviewScope({
+							selectScope: (title, choices) => selectAction(ctx, title, choices, {
+								command: "/review --interactive", heading: "审查范围", signal: controller.signal,
+								labels: ["当前改动（含未跟踪文件）", "与本地分支比较已提交的改动", "审查一次非合并提交"],
+								note: "只读审查。补丁可能含敏感信息，会发送给当前模型。\n大改动自动分批并汇总，可能多次计费。最多 4 MiB、100 个未跟踪文件。",
+							}),
 							select: (title, choices) => ctx.ui.select(title, choices, options),
 							input: (title) => ctx.ui.input(title, undefined, options),
 							targets: (kind, signal) => reviewTargets(ctx.cwd, kind, signal),
@@ -218,28 +228,14 @@ export default function review(pi) {
 				if (process.env.PI_OFFLINE && /^(1|true|yes)$/i.test(process.env.PI_OFFLINE)) {
 					throw new Error("Offline mode is enabled. A review needs the selected model.");
 				}
-				if (!ctx.model) throw new Error("Select a model before running /review.");
-				const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
-				const response = await ctx.modelRegistry.complete(
-					ctx.model,
-					{
-						systemPrompt: reviewSystemPrompt,
-						messages: [{ role: "user", content: JSON.stringify(patches), timestamp: Date.now() }],
-						tools: [],
-					},
-					{ maxTokens: 4096, cacheRetention: "none", signal },
-				);
-				signal.throwIfAborted();
-				if (response.stopReason === "error" || response.stopReason === "aborted") {
-					throw new Error(response.errorMessage || "Model request failed.");
-				}
-				const content = response.content
-					.filter((part) => part.type === "text")
-					.map((part) => part.text)
-					.join("\n")
-					.trim();
-				const incomplete = response.stopReason === "length" ? "\nThe model reached its output limit." : "";
-				publish("report", `${content || "The model returned no review text."}${incomplete}${scopeNote}`);
+				const model = ctx.model;
+				if (!model) throw new Error("Select a model before running /review.");
+				const { text, notice } = await runReview({
+					model, patches, signal: controller.signal,
+					request: (context, options) => ctx.modelRegistry.complete(model, context, options),
+					onProgress: (message) => publish("progress", message),
+				});
+				publish("report", [text, notice].filter(Boolean).join("\n") + scopeNote);
 			} catch (error) {
 				if (!started) {
 					if (!controller.signal.aborted) ctx.ui.notify(error.message, "warning");

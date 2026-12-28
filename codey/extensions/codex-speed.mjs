@@ -5,6 +5,7 @@ const provider = "openai-codex";
 const api = "openai-codex-responses";
 const endpoint = "https://chatgpt.com/backend-api";
 const names = { priority: "Fast", ultrafast: "Ultrafast" };
+export const speedNames = { default: "Standard", ...names };
 const fast = ["priority"];
 const both = ["priority", "ultrafast"];
 
@@ -34,8 +35,16 @@ export async function codexSpeedCatalog() {
 }
 
 export function createCodexSpeed({ notify } = {}) {
-	let selected, pending, httpStatus, lastNotice;
-	const reset = () => { selected = undefined; pending = undefined; httpStatus = undefined; lastNotice = undefined; };
+	let selected, pending, httpStatus, lastNotice, refresh;
+	const setSelection = (next) => {
+		const changed = selected?.tier !== next?.tier;
+		selected = next;
+		pending = undefined;
+		httpStatus = undefined;
+		lastNotice = undefined;
+		if (changed) refresh?.();
+	};
+	const reset = () => setSelection(undefined);
 	const report = (ctx, message, level) => {
 		if (message === lastNotice) return;
 		lastNotice = message;
@@ -43,10 +52,12 @@ export function createCodexSpeed({ notify } = {}) {
 		else ctx.ui.notify(message, level);
 	};
 	const choose = (tier, model, usingOAuth) => {
-		reset();
-		if (tier === "default") return;
-		if (!codexSpeedTiers(model, usingOAuth).includes(tier)) throw new Error(codexSpeedUnavailable);
-		selected = { id: model.id, tier };
+		if (tier === "default") return reset();
+		if (!codexSpeedTiers(model, usingOAuth).includes(tier)) {
+			reset();
+			throw new Error(codexSpeedUnavailable);
+		}
+		setSelection({ id: model.id, tier });
 	};
 	function activate(pi, cli = false) {
 		if (cli) pi.registerCommand(codexSpeedCommand, {
@@ -57,7 +68,7 @@ export function createCodexSpeed({ notify } = {}) {
 					choose(args.trim() || "default", ctx.model, ctx.model && ctx.modelRegistry.isUsingOAuth(ctx.model));
 				} catch {
 					// Pi marks extension commands handled even on failure. Block the next turn visibly.
-					selected = { invalid: true };
+					setSelection({ invalid: true });
 					if (ctx.mode === "tui") ctx.ui.notify(codexSpeedUnavailable, "warning");
 				}
 			},
@@ -114,9 +125,28 @@ export function createCodexSpeed({ notify } = {}) {
 			reset();
 		});
 	}
-	return { activate, choose, reset };
+	return {
+		activate, choose, reset,
+		// The terminal command does not produce a message to trigger a redraw.
+		onChange(listener) {
+			refresh = listener;
+			return () => { refresh = undefined; };
+		},
+		get tier() { return selected?.tier; },
+	};
+}
+
+// The terminal picker and /codey-service-tier must use the same one-turn selection.
+const terminalSpeeds = new WeakMap();
+
+export function terminalSpeed(ctx) {
+	return terminalSpeeds.get(ctx.ui);
 }
 
 export default function codexSpeed(pi) {
-	createCodexSpeed().activate(pi, true);
+	const speed = createCodexSpeed();
+	speed.activate(pi, true);
+	pi.on("session_start", (_event, ctx) => {
+		if (ctx.mode === "tui") terminalSpeeds.set(ctx.ui, speed);
+	});
 }

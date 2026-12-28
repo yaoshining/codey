@@ -1,6 +1,5 @@
 // Collect a bounded diff with the Seatbelt review worker, then call the model without tools.
-import { stripVTControlCharacters } from "node:util";
-import { reviewSystemPrompt } from "../../review-prompt.mjs";
+import { reviewText, runReview } from "../../review-run.mjs";
 import { invalidReviewBranch, isLocalReviewBranch } from "./review-git.mjs";
 import { isCommitReviewArg, parseReviewArgs } from "../../review-target.mjs";
 export { reviewScope } from "../../review-target.mjs";
@@ -17,35 +16,36 @@ export function parseSandboxReview(message, options) {
 }
 
 /** Stream a bounded review without sending session history or tools to the model. */
-export async function streamReview({ sandbox, runtime, model, signal, base, commit, onDelta }) {
+export async function streamReview({ sandbox, runtime, model, signal, base, commit, onProgress, onDelta }) {
 	const { patches } = await sandbox.review(signal, base, commit);
 	signal.throwIfAborted();
 	if (!patches.length) return { notice: "No changes to review." };
 	if (!model) throw new Error("No models available. Configure login in ordinary Codey and restart the sandbox.");
-	const deadline = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
-	const response = runtime.stream(model, {
-		systemPrompt: reviewSystemPrompt,
-		messages: [{ role: "user", content: JSON.stringify(patches), timestamp: Date.now() }],
-		tools: [],
-	}, { maxTokens: 4096, cacheRetention: "none", signal: deadline });
-	let hasText = false;
-	for await (const event of response) {
-		deadline.throwIfAborted();
-		if (event.type === "text_delta" && onDelta(event.delta)) hasText = true;
-	}
-	deadline.throwIfAborted();
-	const result = await response.result();
-	if (result.stopReason === "error" || result.stopReason === "aborted") throw new Error("The model request failed.");
-	if (!hasText) {
-		for (const block of result.content) {
-			if (block.type === "text" && onDelta(block.text)) hasText = true;
+	let streamed = false;
+	const review = await runReview({ model, patches, signal, request, onProgress });
+	if (!streamed && review.text) onDelta(review.text);
+	return review;
+
+	async function request(context, options, stage) {
+		const response = runtime.stream(model, context, options);
+		let fallback = "";
+		for await (const event of response) {
+			options.signal.throwIfAborted();
+			if (event.type !== "text_delta") continue;
+			// Stream the original single-pass review immediately. Batch drafts stay private
+			// until a complete summary (or the individual reports) can be published.
+			if (stage === "single" && onDelta(event.delta)) streamed = true;
+			fallback = appendReviewDelta(fallback, event.delta);
 		}
+		const result = await response.result();
+		if (!fallback || result.content.some((part) => part.type === "text" && part.text)) return result;
+		const truncated = fallback.endsWith(truncationSentinel);
+		return {
+			...result,
+			stopReason: truncated && result.stopReason === "stop" ? "length" : result.stopReason,
+			content: [{ type: "text", text: truncated ? fallback.slice(0, -1) + truncationNotice : fallback }],
+		};
 	}
-	return {
-		result,
-		notice: !hasText ? "The model returned no review text."
-			: result.stopReason === "length" ? "The model reached its output limit." : undefined,
-	};
 }
 
 const maxReviewReport = 32 * 1024;
@@ -61,10 +61,6 @@ function utf8Prefix(value, room) {
 		end += character.length;
 	}
 	return value.slice(0, end);
-}
-
-function reviewText(value) {
-	return stripVTControlCharacters(value).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
 /** Emit standard Pi assistant events with identical text in the delta and final message. */

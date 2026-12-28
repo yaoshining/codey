@@ -22,7 +22,7 @@ def run(binary, root, model_url, sandbox):
     agent.mkdir(parents=True)
     (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
         "api": "openai-completions", "apiKey": "fixture", "baseUrl": model_url,
-        "models": [{"id": "fixture"}],
+        "models": [{"id": "fixture", "contextWindow": 32000, "maxTokens": 4096}],
     }}}))
     tools = root / "tools"
     tools.mkdir()
@@ -80,7 +80,7 @@ def run(binary, root, model_url, sandbox):
             if sandbox:
                 cli.expect_exact("codey-sandbox> ")
             else:
-                cli.expect_exact("Codey can help with your codebase.")
+                cli.expect_exact("描述你想完成的任务")
 
             def menu():
                 cli.send("/review --interactive\r")
@@ -114,6 +114,7 @@ def run(binary, root, model_url, sandbox):
                 cli.send("\r")
             else:
                 cli.send("\x1b")
+                cli.expect_exact("描述你想完成的任务")
             menu()
             choose(1)
             check_picker("current changes", ["staged-marker", "unstaged-marker", "untracked-marker"], ["later-commit-marker"])
@@ -163,7 +164,31 @@ def run(binary, root, model_url, sandbox):
                 if sandbox and len(invalid) == 40:
                     cli.expect_exact("<< Code review finished >>")
                 assert len(FakeModel.requests) == count
-            cli.send("/quit\r")
+            if workspace == source:
+                large = workspace / "large.txt"
+                large.write_text("START_LARGE\n" + "order_total = 123\n" * 5200 + "END_LARGE\n")
+                large_before = snapshot()
+                cli.send("/review\r")
+                cli.expect(r"Review split into (\d+) batches")
+                batches = int(cli.match[1])
+                assert 1 < batches <= 16
+                cli.expect_exact(f"Review batch {batches}/{batches}")
+                cli.expect_exact(f"Summarizing {batches} review batches")
+                cli.expect_exact("MERGED_REVIEW_RESULT")
+                assert "STREAMED_REVIEW_FIRST" not in cli.before
+                cli.expect_exact("<< Code review finished >>")
+                requests = FakeModel.requests[count:]
+                assert len(requests) == batches + 1
+                assert all(not r.get("tools") and len(r["messages"]) == 2 for r in requests)
+                content = "".join(r["messages"][-1]["content"] for r in requests[:-1])
+                assert content.count("order_total = 123") == 5200
+                assert "START_LARGE" in content and "END_LARGE" in content
+                summary = requests[-1]["messages"][-1]["content"]
+                assert summary.count("STREAMED_REVIEW_FIRST") == batches
+                assert "order_total" not in summary and "forbidden_write" not in summary
+                assert snapshot() == large_before
+                large.unlink()
+            cli.send("/exit\r" if workspace == source else "/quit\r")
             cli.expect(pexpect.EOF)
             cli.close()
             assert cli.exitstatus == 0

@@ -97,7 +97,7 @@ def run(binary):
 
         for plan in (False, True):
             with pexpect.spawn(binary, flags, cwd=str(project), env=env, encoding="utf-8", timeout=24, dimensions=(38, 136)) as tty:
-                tty.expect_exact("Ask a question or describe a change.")
+                tty.expect_exact("描述你想完成的任务")
                 if plan:
                     send(tty, "/plan", "Plan mode")
                 before = len(Model.requests)
