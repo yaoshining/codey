@@ -316,6 +316,34 @@ test("the normal Codey CLI lists configured DevEco cached models offline without
 });
 
 
+test("Codey CLI auth recognizes DevEco before extensions, without exposing credentials or enabling other providers", (t) => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "codey-deveco-auth-cli-")));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const home = join(root, "home");
+	const agent = join(home, ".codey", "agent");
+	const workspace = join(root, "workspace");
+	mkdirSync(agent, { recursive: true });
+	mkdirSync(workspace);
+	const guard = join(root, "no-network.mjs");
+	writeFileSync(guard, 'import { Socket } from "node:net"; Socket.prototype.connect = () => { throw new Error("Unexpected network"); }; globalThis.fetch = () => { throw new Error("Unexpected network"); };');
+	const entry = fileURLToPath(new URL("../bin/codey", import.meta.url));
+	const env = { HOME: home, PATH: process.env.PATH, CODEY_CODING_AGENT_DIR: agent,
+		CODEY_DEVECO_OAUTH_PROFILE: JSON.stringify(config), NODE_OPTIONS: `--import=${guard}`, TERM: "dumb", NO_COLOR: "1" };
+	const check = (provider, overrides = {}) => {
+		const run = spawnSync(entry, ["auth", "check", "--provider", provider, "--no-refresh", "--json", "--offline"], {
+			cwd: workspace, env: { ...env, ...overrides }, encoding: "utf8", timeout: 30_000,
+		});
+		assert.equal(run.error, undefined);
+		assert.doesNotMatch(run.stdout + run.stderr, /synthetic-access|synthetic-refresh/);
+		return JSON.parse(run.stdout);
+	};
+	assert.deepEqual(check("deveco"), { status: "not_ready", provider: "deveco", reason: "credentials_not_configured" });
+	assert.equal(check("deveco", { CODEY_DEVECO_OAUTH_PROFILE: "" }).reason, "provider_not_found");
+	writeFileSync(join(agent, "auth.json"), JSON.stringify({ deveco: saved }), { mode: 0o600 });
+	assert.deepEqual(check("deveco"), { status: "ready", provider: "deveco", authType: "oauth" });
+	assert.deepEqual(check("openai"), check("openai", { CODEY_DEVECO_OAUTH_PROFILE: "" }));
+});
+
 const gatewayProfile = parseDevecoProfile(JSON.stringify({
 	...config, catalogFormat: "deveco-model-config",
 	catalogEndpoint: "https://approved-models.huawei.com/modelConfig?localVersion=0",

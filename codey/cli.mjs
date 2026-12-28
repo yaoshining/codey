@@ -9,7 +9,7 @@ import codexSpeed, { codexSpeedCatalog } from "./extensions/codex-speed.mjs";
 import { codeyMcp } from "./extensions/mcp-ca.mjs";
 import plan from "./extensions/plan.mjs";
 import customProviders from "./extensions/provider-ui.mjs";
-import devecoProvider from "./extensions/deveco-provider.mjs";
+import devecoProvider, { configuredDevecoProvider } from "./extensions/deveco-provider.mjs";
 import review from "./extensions/review.mjs";
 import taskList from "./extensions/task-list.mjs";
 import toolSearchStatus from "./extensions/tool-search-status.mjs";
@@ -76,6 +76,11 @@ async function launch(args, projectTrustFactory) {
 	setupCli();
 	await main(args, {
 		branding,
+		authProviders: () => {
+			if (!args.some((arg) => arg === "deveco" || arg === "--provider=deveco" || arg.startsWith("deveco/") || arg.startsWith("--model=deveco/"))) return [];
+			const provider = configuredDevecoProvider();
+			return provider ? [provider] : [];
+		},
 		extensionFactories: [
 			{ name: "codey-exit", factory: exitAlias, hidden: true },
 			...(projectTrustFactory ? [{ name: "codey-worktree-trust", factory: projectTrustFactory, hidden: true }] : []),

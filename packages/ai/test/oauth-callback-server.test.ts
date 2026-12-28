@@ -85,9 +85,11 @@ describe.sequential("OAuth callback server", () => {
 		setOAuthPageBrand("codey");
 		const server = await start<string>();
 		const failure = await page(await nativeFetch(callbackUrl(server.redirectUri, { code: "c", state: "wrong" })));
-		const success = await page(await nativeFetch(callbackUrl(server.redirectUri, { code: "c", state: "expected-state" })));
+		const success = await page(
+			await nativeFetch(callbackUrl(server.redirectUri, { code: "c", state: "expected-state" })),
+		);
 		for (const result of [failure, success]) {
-			expect(result.body).toContain("<title id=\"title\">Codey</title>");
+			expect(result.body).toContain('<title id="title">Codey</title>');
 			expect(result.body).toContain('stroke="#FFB865"');
 			expect(result.body).toContain('fill="#151B24"');
 			expect(result.body).not.toContain('fill="#F09082"');
