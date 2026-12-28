@@ -14,6 +14,20 @@ import { generatePKCE } from "../../packages/ai/src/auth/oauth/pkce.ts";
 const PROVIDER_ID = "deveco";
 const PROVIDER_NAME = "Huawei DevEco (authorized gateway)";
 const CATALOG_LIMIT = 500;
+const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+function knownEfforts(value) {
+	return Array.isArray(value) ? [...new Set(value.filter(level => EFFORT_ORDER.includes(level)))] : [];
+}
+
+function catalogEfforts(raw) {
+	if (typeof raw !== "string" || raw.length > 4096) return undefined;
+	try {
+		const value = JSON.parse(raw);
+		const levels = Array.isArray(value) ? value : value?.level;
+		return Array.isArray(levels) ? knownEfforts(levels) : undefined;
+	} catch { return undefined; }
+}
 
 function huaweiUrl(input, field, stripTrailingSlash = false, allowQuery = false) {
 	let url;
@@ -75,9 +89,14 @@ export function parseDevecoProfile(raw) {
 			}
 			cost[field] = model.cost[field];
 		}
+		const efforts = knownEfforts(model.reasoningEfforts);
+		if (model.reasoningEfforts !== undefined && (!model.reasoning || !Array.isArray(model.reasoningEfforts) ||
+			!efforts.length || model.reasoningEfforts.some(level => !EFFORT_ORDER.includes(level)))) {
+			throw new Error("Invalid approved DevEco reasoning efforts.");
+		}
 		models.set(model.id, {
 			id: model.id, name: model.name, reasoning: model.reasoning, input: [...new Set(model.input)],
-			cost, contextWindow, maxTokens,
+			cost, contextWindow, maxTokens, ...(efforts.length ? { reasoningEfforts: efforts } : {}),
 		});
 	}
 	const authorizationEndpoint = huaweiUrl(profile.authorizationEndpoint, "authorization");
@@ -254,6 +273,7 @@ function readCatalog(profile, payload) {
 				maxTokens: Math.min(maxTokens, approved.maxTokens, context),
 				input: approved.input.filter((modality) => record.input_modalities.includes(modality)),
 				reasoning: approved.reasoning && record.thinking_mode === "on",
+				reasoningEfforts: catalogEfforts(record.reasoning_effort),
 			});
 		}
 	}
@@ -270,9 +290,14 @@ function boundedModel(profile, record) {
 	const input = Array.isArray(record.input)
 		? approved.input.filter((modality) => record.input.includes(modality)) : approved.input;
 	if (!input.includes("text")) return undefined;
+	const reasoning = approved.reasoning && record.reasoning !== false;
+	const hasEffortMetadata = Array.isArray(record.reasoningEfforts) || Array.isArray(approved.reasoningEfforts);
+	const declared = Array.isArray(record.reasoningEfforts) ? knownEfforts(record.reasoningEfforts) : approved.reasoningEfforts ?? [];
+	const efforts = reasoning ? declared.filter(level => !approved.reasoningEfforts || approved.reasoningEfforts.includes(level)) : [];
+	const { reasoningEfforts: _approvedEfforts, ...metadata } = approved;
 	return {
-		...approved, contextWindow, maxTokens, input,
-		reasoning: approved.reasoning && record.reasoning !== false,
+		...metadata, contextWindow, maxTokens, input, reasoning,
+		...(reasoning && hasEffortMetadata ? { reasoningEfforts: efforts } : {}),
 		provider: PROVIDER_ID, api: "openai-completions", baseUrl: profile.modelBaseUrl,
 	};
 }
@@ -297,6 +322,34 @@ export function normalizeDevecoRequest(body, model) {
 	delete outgoing.store;
 	delete outgoing.prompt_cache_key;
 	delete outgoing.prompt_cache_retention;
+	// The DevEco chat template can emit reasoning on its own SSE field rather
+	// than interleaving it with answer text. Pi already understands reasoning_content.
+	if (model.reasoning === true) {
+		const kwargs = body.chat_template_kwargs;
+		if (kwargs === undefined || (kwargs && typeof kwargs === "object" && !Array.isArray(kwargs))) {
+			outgoing.chat_template_kwargs = { enable_thinking: true, ...kwargs };
+		}
+		if (body.reasoning_effort !== undefined) {
+			const raw = typeof body.reasoning_effort === "string" ? body.reasoning_effort.trim().toLowerCase() : "";
+			const requested = raw === "off" ? "none" : raw;
+			const levels = knownEfforts(model.reasoningEfforts);
+			if (!EFFORT_ORDER.includes(requested)) throw new Error("Unsupported DevEco reasoning effort.");
+			if (requested === "none" && !levels.includes("none")) {
+				// Express off without promoting the request into nonzero thinking.
+				delete outgoing.reasoning_effort;
+				outgoing.thinking = { type: "disabled" };
+			} else if (Array.isArray(model.reasoningEfforts) && !levels.length) {
+				throw new Error("No common approved DevEco reasoning effort is available.");
+			} else if (!levels.length || levels.includes(requested)) outgoing.reasoning_effort = requested;
+			else {
+				const target = EFFORT_ORDER.indexOf(requested);
+				// Match the closest advertised tier, choosing a weaker tier on ties.
+				outgoing.reasoning_effort = [...levels].sort((a, b) =>
+					Math.abs(EFFORT_ORDER.indexOf(a) - target) - Math.abs(EFFORT_ORDER.indexOf(b) - target) ||
+					EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b))[0];
+			}
+		}
+	}
 	const choice = body.tool_choice;
 	if (choice !== undefined) {
 		const type = typeof choice === "string" ? choice : choice?.type;
@@ -453,8 +506,10 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 				// Never impersonate the DevEco application. The gateway receives
 				// Codey's real identity, and may reject an unauthorized client.
 				headers.set("x-deveco-client", "codey@" + codeyVersion);
+				headers.set("user-agent", "Codey/" + codeyVersion);
+				headers.set("x-deveco-improvement-enabled", "false");
 				headers.set("x-deveco-task", taskId);
-				for (const header of ["x-deveco-project", "x-deveco-parent-session", "x-deveco-request", "x-session-affinity",
+				for (const header of ["x-deveco-project", "x-deveco-parent-session", "x-deveco-request", "x-session-affinity", "x-deveco-agent",
 					"session-id", "x-deveco-session"]) headers.delete(header);
 				if (sessionId) {
 					headers.set("session-id", sessionId);

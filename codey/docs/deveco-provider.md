@@ -45,6 +45,16 @@ Required fields:
   removes incompatible OpenAI cache/store fields, and preserves forced tool
   intent by sending `required` with the selected tool only. A nonexistent
   selected tool is an error, not permission to call an arbitrary tool.
+  Reasoning-capable models request a distinct `reasoning_content` stream via
+  the chat template, preserving an explicit caller setting. Optional
+  `reasoningEfforts` in the approved model metadata narrows the levels actually
+  declared by the DevEco catalog. The adapter maps a requested level to a known
+  advertised tier (weaker on ties); a disjoint declaration is rejected and does
+  not reappear from cache. Explicit off requests are not promoted to a more
+  expensive level; whether the gateway honors disabled thinking requires live
+  verification. Literal assistant message text is preserved. The request uses
+  the real Codey user-agent, suppresses untrusted agent/project affinity, and
+  does not opt into service improvement telemetry.
   Architectural reference: [opencode-deveco](https://github.com/wenyinos/opencode-deveco),
   reviewed for the documented wire protocol; this implementation does not
   incorporate its source code or its proprietary-client login assumptions.

@@ -341,6 +341,8 @@ test("native direct gateway uses Pi SSE without an agent process or proxy", asyn
 			assert.equal(req.headers.get("accept"), "text/event-stream");
 			assert.match(req.headers.get("chat-id"), /^[0-9a-f]{32}$/);
 			assert.match(req.headers.get("x-deveco-client"), /^codey@/);
+			assert.match(req.headers.get("user-agent"), /^Codey\//);
+			assert.equal(req.headers.get("x-deveco-improvement-enabled"), "false");
 			assert.match(req.headers.get("x-deveco-task"), /^msg_[0-9a-f]{26}$/);
 			const body = await req.json();
 			assert.equal(body.stream, true);
@@ -371,7 +373,7 @@ function mockGatewayTransport(profile = gatewayProfile, fetchImpl) {
 	async function send(options = opts) {
 		return options.fetch(profile.modelBaseUrl + "/chat/completions", {
 			method: "POST", headers: { authorization: "Bearer synthetic-access",
-				"x-deveco-session": "untrusted-external", "x-deveco-client": "deveco-code@stolen" },
+				"x-deveco-session": "untrusted-external", "x-deveco-client": "deveco-code@stolen", "user-agent": "spoof", "x-deveco-agent": "external", "x-deveco-improvement-enabled": "true" },
 			body: JSON.stringify({ model: model.id, stream: true }),
 		});
 	}
@@ -403,7 +405,7 @@ test("DevEco binds opaque session/chat IDs, uses own identity and different task
 	assert.notEqual(seen[0]["session-id"], seen[3]["session-id"]);
 	assert.equal(seen[4]["session-id"], undefined);
 	assert.equal(seen[4]["x-deveco-session"], undefined);
-	assert.ok(seen.every(h => /^codey@/.test(h["x-deveco-client"]) && h.lang === "en"));
+	assert.ok(seen.every(h => /^codey@/.test(h["x-deveco-client"]) && /^Codey\//.test(h["user-agent"]) && h["x-deveco-agent"] === undefined && h["x-deveco-improvement-enabled"] === "false" && h.lang === "en"));
 	assert.ok(!JSON.stringify(seen).includes("/private/user"));
 });
 
@@ -505,6 +507,70 @@ test("native request conversion preserves tool intent, caps output and keeps ori
 	assert.throws(() => normalizeDevecoRequest({...input,tool_choice:{type:"function",function:{name:"unknown"}}},model),/cannot honor/);
 	assert.throws(() => normalizeDevecoRequest({...input,max_tokens:-1},model),/output token/);
 	assert.throws(() => normalizeDevecoRequest({...input,model:"different"},model),/selected model/);
+});
+
+test("DevEco request uses separately reported thinking and only advertised effort tiers", () => {
+	const model = { id: "authorized-model", maxTokens: 512, reasoning: true, reasoningEfforts: ["low", "high", "max"] };
+	const input = { model: model.id, stream: true, reasoning_effort: "medium", chat_template_kwargs: { other: true },
+		messages: [{ role: "assistant", content: "literal </think> code" }] };
+	const result = normalizeDevecoRequest(input, model);
+	assert.equal(result.reasoning_effort, "low");
+	assert.deepEqual(result.chat_template_kwargs, { enable_thinking: true, other: true });
+	assert.equal(result.messages[0].content, input.messages[0].content);
+	assert.deepEqual(input.chat_template_kwargs, { other: true });
+	const off = normalizeDevecoRequest({ ...input, reasoning_effort: "off", chat_template_kwargs: { enable_thinking: false } }, model);
+	assert.equal(off.reasoning_effort, undefined);
+	assert.deepEqual(off.thinking, { type: "disabled" });
+	assert.equal(off.chat_template_kwargs.enable_thinking, false);
+	assert.throws(() => normalizeDevecoRequest({ ...input, reasoning_effort: "unknown" }, model), /Unsupported DevEco reasoning effort/);
+	assert.equal(normalizeDevecoRequest({ model: model.id, stream: true }, { ...model, reasoning: false }).chat_template_kwargs, undefined);
+});
+
+test("DevEco nested catalog and offline restore bound reasoning tiers to authorized model", async () => {
+	const approved = parseDevecoProfile(JSON.stringify({ ...config, catalogFormat: "deveco-model-config",
+		catalogEndpoint: "https://approved-models.huawei.com/modelConfig", models: [{ ...config.models[0],
+			reasoning: true, reasoningEfforts: ["low", "high"] }] }));
+	const credential = { ...saved, devecoBinding: approved.binding };
+	const record = structuredClone(nestedCatalog);
+	record.body.inner_models[0].model_configs[0].reasoning_effort = JSON.stringify({ level: ["low", "high", "max", "unknown"], default: "high" });
+	let stored;
+	const provider = createDevecoProvider(approved, async () => Response.json(record));
+	const ctx = { credential, signal, allowNetwork: true, async publish({ persist, update }) { if (persist) stored = persist; update?.(); return true; } };
+	await provider.refreshModels(ctx);
+	assert.deepEqual(provider.getModels()[0].reasoningEfforts, ["low", "high"]);
+	const cold = createDevecoProvider(approved, async () => { throw new Error("unexpected network"); });
+	await cold.refreshModels({ ...ctx, allowNetwork: false, stored });
+	assert.deepEqual(cold.getModels()[0].reasoningEfforts, ["low", "high"]);
+	record.body.inner_models[0].model_configs[0].reasoning_effort = JSON.stringify(["max"]);
+	await provider.refreshModels(ctx);
+	assert.deepEqual(provider.getModels()[0].reasoningEfforts, []);
+	await cold.refreshModels({ ...ctx, allowNetwork: false, stored });
+	// A fresh reader cannot resurrect the old approved list after a disjoint catalog.
+	const fresh = createDevecoProvider(approved, async () => { throw new Error("unexpected network"); });
+	await fresh.refreshModels({ ...ctx, allowNetwork: false, stored });
+	assert.deepEqual(fresh.getModels()[0].reasoningEfforts, []);
+	assert.throws(() => normalizeDevecoRequest({ model: "authorized-model", stream: true, reasoning_effort: "high" }, fresh.getModels()[0]), /No common approved/);
+});
+
+test("real Pi SSE preserves separately reported DevEco reasoning and answer", async () => {
+	const approved = parseDevecoProfile(JSON.stringify({ ...config, catalogFormat: "deveco-model-config",
+		catalogEndpoint: "https://approved-models.huawei.com/modelConfig", models: [{ ...config.models[0], reasoning: true }] }));
+	const provider = createDevecoProvider(approved);
+	const model = { ...config.models[0], reasoning: true, provider: "deveco", api: "openai-completions", baseUrl: approved.modelBaseUrl };
+	const result = await provider.streamSimple(model, normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: 1 }] }), {
+		apiKey: "synthetic-access", maxRetries: 0,
+		fetch: async (input, init) => {
+			const req = new Request(input, init);
+			assert.equal((await req.json()).chat_template_kwargs.enable_thinking, true);
+			const chunk = (delta, finish_reason = null) => ({ id: "fixture", object: "chat.completion.chunk", created: 1,
+				model: model.id, choices: [{ index: 0, delta, finish_reason }] });
+			return toSse([chunk({ role: "assistant", reasoning_content: "synthetic thought" }), chunk({ content: "answer" }, "stop")]
+				.map(event => "data: " + JSON.stringify(event) + "\n\n").join("") + "data: [DONE]\n\n");
+		},
+	}).result();
+	assert.equal(result.stopReason, "stop", result.errorMessage);
+	assert.ok(result.content.some(block => block.type === "thinking" && block.thinking === "synthetic thought"));
+	assert.ok(result.content.some(block => block.type === "text" && block.text === "answer"));
 });
 
 test("DevEco recognizes explicit initial context overflow without retry or auth refresh", async () => {
