@@ -131,6 +131,9 @@ export function parseDevecoProfile(raw) {
 		throw new Error("Unknown DevEco catalog protocol.");
 	}
 	const catalogEndpointExplicit = profile.catalogEndpoint !== undefined;
+	if (!catalogEndpointExplicit && catalogFormat === "deveco-model-config" && modelBaseUrl !== DEVECO_DEFAULTS.modelBaseUrl) {
+		throw new Error("A custom DevEco model gateway must name its catalogEndpoint.");
+	}
 	const catalogEndpoint = catalogEndpointExplicit
 		? huaweiUrl(profile.catalogEndpoint, "catalog", false, true)
 		: (catalogFormat === "deveco-model-config"
@@ -190,6 +193,8 @@ const GATEWAY_ERROR_CODES = new Set([
 // DevEco business codes that mean the gateway token is missing or was rejected.
 const DEVECO_AUTH_ERROR_CODES = new Set(["4016", "5002"]);
 const FIRST_EVENT_LIMIT = 64 * 1024;
+const CALLBACK_BODY_LIMIT = 8 * 1024;
+const SSE_FRAME_LIMIT = 1024 * 1024;
 
 function gatewayError(payload) {
 	const error = payload?.error ?? payload;
@@ -286,7 +291,7 @@ function buildDevecoCredential(profile, jwtToken, userInfo, previous) {
 		refresh: jwtToken,
 		expires: Date.now() + ACCESS_TOKEN_EXPIRES_MS,
 		devecoBinding: profile.binding,
-		devecoLoginId: previous?.devecoLoginId ?? (typeof payload.userId === "string" && payload.userId ? payload.userId : randomUUID()),
+		devecoLoginId: previous?.devecoLoginId ?? randomUUID(),
 		devecoRefreshToken: typeof userInfo.refreshToken === "string" ? userInfo.refreshToken : "",
 		devecoUserId: typeof payload.userId === "string" ? payload.userId : previous?.devecoUserId ?? "",
 		devecoUserName: typeof payload.userName === "string" ? payload.userName : previous?.devecoUserName ?? "",
@@ -328,7 +333,19 @@ function startDevecoCallbackServer(clientSecret, signal, ports, timeoutMs = 180_
 		}
 		let body = "";
 		if (request.method === "POST") {
-			for await (const chunk of request) body += chunk.toString();
+			const chunks = [];
+			let size = 0;
+			for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+				size += chunk.byteLength;
+				if (size > CALLBACK_BODY_LIMIT) {
+					response.setHeader("connection", "close");
+					response.once("finish", () => request.destroy());
+					sendCallbackPage(response, 413, oauthErrorHtml("Huawei sign-in callback is too large."));
+					return;
+				}
+				chunks.push(chunk);
+			}
+			body = Buffer.concat(chunks, size).toString("utf8");
 		}
 		const params = body && body.trim() ? new URLSearchParams(body) : url.searchParams;
 		const code = params.get("code");
@@ -600,7 +617,9 @@ async function nativeRequestBody(input, init, model, explicitOff) {
 	let body;
 	try { body = JSON.parse(raw); } catch { throw new Error("Invalid DevEco JSON request body."); }
 	// streamSimple drops the explicit off selection before producing the body.
-	if (explicitOff && model.reasoning) body = { ...body, reasoning_effort: "off" };
+	if (model.reasoning && (explicitOff || (Array.isArray(model.reasoningEfforts) && !model.reasoningEfforts.some(level => level !== "none")))) {
+		body = { ...body, reasoning_effort: "off" };
+	}
 	return JSON.stringify(normalizeDevecoRequest(body, model));
 }
 
@@ -619,7 +638,11 @@ function initialGatewayError(frame) {
 
 function gatewayChatFailure(response, error, status = response.status, retryAfter) {
 	const headers = new Headers({ "x-codey-deveco-wire-status": String(response.status) });
-	if (retryAfter) headers.set("retry-after", retryAfter);
+	const retry = retryAfter ?? response.headers.get("retry-after");
+	if (retry && (/^\d{1,8}(?:\.\d{1,3})?$/.test(retry) || /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(retry))) headers.set("retry-after", retry);
+	const retryMs = response.headers.get("retry-after-ms");
+	if (retryMs && /^\d{1,9}$/.test(retryMs)) headers.set("retry-after-ms", retryMs);
+	if (status === 304) return new Response(null, { status, headers });
 	const overflow = error.type === "OverLimitRequestBody" && error.code === "400";
 	if (overflow) headers.set("x-codey-deveco-business-code", error.code);
 	return Response.json({ error: {
@@ -627,6 +650,24 @@ function gatewayChatFailure(response, error, status = response.status, retryAfte
 		code: overflow ? "context_length_exceeded" : error.code,
 		message: `DevEco gateway (${responseStatus(response.status, error)}): ${error.message ?? "The gateway rejected the request."}`,
 	} }, { status, headers });
+}
+
+// Redact error frames even after assistant output has started. Never change a
+// midstream error into a retryable HTTP failure, and retain successful frames.
+function sanitizeSseFrame(frame) {
+	const lines = frame.split(/\r\n|\r|\n/);
+	const data = lines.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+	const eventError = lines.some(line => /^event:\s*error\s*$/.test(line));
+	if (!eventError && !data) return frame;
+	if (!eventError && data === "[DONE]") return frame;
+	let event;
+	try { event = JSON.parse(data); } catch {}
+	if (event && !eventError && !event.error && !initialGatewayError(data)) return frame;
+	const error = gatewayError(event);
+	return "data: " + JSON.stringify({ error: {
+		type: error.type ?? "invalid_request_error", code: error.code,
+		message: `DevEco gateway (${responseStatus(200, error)}): ${error.message ?? "The gateway rejected the request."}`,
+	} });
 }
 
 async function prepareSseResponse(response, attempt, release, detach, signal) {
@@ -675,25 +716,48 @@ async function prepareSseResponse(response, attempt, release, detach, signal) {
 		return gatewayChatFailure(response, initialError, 400);
 	}
 	let index = 0;
+	const streamDecoder = new TextDecoder();
+	const encoder = new TextEncoder();
+	let streamPending = "";
+	const emitFrames = (controller, text, final = false) => {
+		streamPending += text;
+		for (;;) {
+			const match = /(?:\r\n|\r(?!\n)|\n){2}/.exec(streamPending);
+			if (!match) break;
+			if (match.index > SSE_FRAME_LIMIT) throw new Error("DevEco SSE frame exceeded the size limit.");
+			const frame = streamPending.slice(0, match.index);
+			streamPending = streamPending.slice(match.index + match[0].length);
+			controller.enqueue(encoder.encode(sanitizeSseFrame(frame) + match[0]));
+		}
+		if (streamPending.length > SSE_FRAME_LIMIT) throw new Error("DevEco SSE frame exceeded the size limit.");
+		if (final && streamPending) {
+			controller.enqueue(encoder.encode(sanitizeSseFrame(streamPending) + "\n\n"));
+			streamPending = "";
+		}
+	};
 	const stream = new ReadableStream({
 		async pull(controller) {
-			if (index < chunks.length) { controller.enqueue(chunks[index++]); return; }
 			try {
+				if (index < chunks.length) { emitFrames(controller, streamDecoder.decode(chunks[index++], { stream: true })); return; }
 				if (!done) {
 					const next = await reader.read();
 					done = next.done;
-					if (!done) { controller.enqueue(next.value); return; }
+					if (!done) { emitFrames(controller, streamDecoder.decode(next.value, { stream: true })); return; }
 				}
+				emitFrames(controller, streamDecoder.decode(), true);
 				detach();
 				controller.close();
-			} catch (error) { detach(); controller.error(error); }
+			} catch (error) { detach(); void reader.cancel().catch(() => {}); controller.error(error instanceof Error && error.message === "DevEco SSE frame exceeded the size limit." ? error : new Error("DevEco gateway stream was interrupted.")); }
 		},
 		async cancel(reason) {
 			detach();
 			await Promise.allSettled([reader.cancel(reason), signal?.aborted || reason?.name === "AbortError" ? release() : Promise.resolve()]);
 		},
 	});
-	return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+	const headers = new Headers(response.headers);
+	headers.delete("content-length");
+	headers.delete("content-encoding");
+	return new Response(stream, { status: response.status, statusText: response.statusText, headers });
 }
 
 export function createDevecoProvider(profile, request = globalThis.fetch, streams = openAICompletionsApi()) {
@@ -779,7 +843,7 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 				signal?.addEventListener("abort", onAbort, { once: true });
 				try {
 					const response = await transport(input, { ...init, body, headers, redirect: "error", signal });
-					if (response.status === 401 || response.status === 403) {
+					if (!response.ok) {
 						const error = gatewayError(await readErrorJson(response));
 						signal?.throwIfAborted();
 						detach();
@@ -794,8 +858,9 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 						return gatewayChatFailure(response, error, 400);
 					}
 					if (response.status !== 200 || !response.headers.get("content-type")?.includes("text/event-stream")) {
+						const error = gatewayError(await readErrorJson(response));
 						detach();
-						return response;
+						return gatewayChatFailure(response, error, 400);
 					}
 					const checked = await prepareSseResponse(response, capacityAttempt, release, detach, signal);
 					if (checked.status === 429 && checked.headers.get("x-codey-deveco-wire-status") === "200") capacityAttempt++;

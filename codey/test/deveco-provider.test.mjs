@@ -127,7 +127,11 @@ test("login exchanges tempToken -> JWT -> jwToken/check and stores the gateway c
 	assert.equal(credential.access, "synthetic-access");
 	assert.equal(credential.refresh, syntheticJwt);
 	assert.equal(credential.devecoBinding, profile.binding);
-	assert.equal(credential.devecoLoginId, "synthetic-user");
+	assert.match(credential.devecoLoginId, /^[0-9a-f-]{36}$/);
+	assert.equal(credential.devecoUserId, "synthetic-user");
+	const relogin = await oauth.login(manualInteraction());
+	assert.equal(relogin.devecoUserId, credential.devecoUserId);
+	assert.notEqual(relogin.devecoLoginId, credential.devecoLoginId);
 	assert.equal(credential.devecoIsRealName, true);
 	assert.deepEqual(await oauth.toAuth(credential), { apiKey: "synthetic-access", baseUrl: profile.modelBaseUrl });
 });
@@ -329,8 +333,8 @@ test("Codey CLI auth recognizes DevEco before extensions, without exposing crede
 	const entry = fileURLToPath(new URL("../bin/codey", import.meta.url));
 	const env = { HOME: home, PATH: process.env.PATH, CODEY_CODING_AGENT_DIR: agent,
 		CODEY_DEVECO_OAUTH_PROFILE: JSON.stringify(config), NODE_OPTIONS: `--import=${guard}`, TERM: "dumb", NO_COLOR: "1" };
-	const check = (provider, overrides = {}) => {
-		const run = spawnSync(entry, ["auth", "check", "--provider", provider, "--no-refresh", "--json", "--offline"], {
+	const check = (provider, overrides = {}, flags = []) => {
+		const run = spawnSync(entry, ["auth", "check", "--provider", provider, "--no-refresh", "--json", "--offline", ...flags], {
 			cwd: workspace, env: { ...env, ...overrides }, encoding: "utf8", timeout: 30_000,
 		});
 		assert.equal(run.error, undefined);
@@ -342,6 +346,19 @@ test("Codey CLI auth recognizes DevEco before extensions, without exposing crede
 	writeFileSync(join(agent, "auth.json"), JSON.stringify({ deveco: saved }), { mode: 0o600 });
 	assert.deepEqual(check("deveco"), { status: "ready", provider: "deveco", authType: "oauth" });
 	assert.deepEqual(check("openai"), check("openai", { CODEY_DEVECO_OAUTH_PROFILE: "" }));
+	const mismatched = { CODEY_DEVECO_OAUTH_PROFILE: JSON.stringify({ ...config, appId: "12345" }) };
+	assert.equal(check("deveco", mismatched).status, "invalid");
+	assert.equal(check("deveco", mismatched, ["--credentials"]).credentials, undefined);
+	assert.equal(check("deveco", { CODEY_DEVECO_OAUTH_PROFILE: "{" }).status, "invalid");
+	for (const name of ["DevEco", " Huawei DevEco "]) {
+		const login = spawnSync(entry, ["auth", "login", name, "--offline"], { cwd: workspace, env, encoding: "utf8", timeout: 30000 });
+		assert.match(login.stderr, /requires an interactive terminal/);
+		assert.doesNotMatch(login.stderr, /Unknown provider/);
+	}
+	const help = spawnSync(entry, ["auth", "login", "deveco", "--help"], { cwd: workspace,
+		env: { ...env, CODEY_DEVECO_OAUTH_PROFILE: "{" }, encoding: "utf8", timeout: 30000 });
+	assert.equal(help.status, 0, help.stderr);
+	assert.match(help.stdout, /Usage:/);
 });
 
 const gatewayProfile = parseDevecoProfile(JSON.stringify({
@@ -507,7 +524,10 @@ test("DevEco maps only initial typed service capacity error to bounded Pi retry 
 	}
 	const midstream = await gateway.send(opts);
 	assert.equal(midstream.status, 200);
-	assert.equal(await midstream.text(), okEvent + capacityEvent);
+	const midstreamBody = await midstream.text();
+	assert.ok(midstreamBody.startsWith(okEvent));
+	assert.match(midstreamBody, /ModelServiceRateLimit/);
+	assert.doesNotMatch(midstreamBody, /"message":"busy"/);
 	const authEvent = await gateway.send(opts);
 	assert.equal(authEvent.status, 400);
 	assert.equal(authEvent.headers.get("retry-after"), null);
@@ -742,7 +762,10 @@ test("DevEco recognizes explicit initial context overflow without retry or auth 
 	assert.ok(!error.message.includes("private detail"));
 	const second=await gateway.send(opts);
 	assert.equal(second.status,200);
-	assert.equal(await second.text(),okEvent+overflow);
+	const midstreamBody = await second.text();
+	assert.ok(midstreamBody.startsWith(okEvent));
+	assert.match(midstreamBody, /OverLimitRequestBody/);
+	assert.doesNotMatch(midstreamBody, /private detail/);
 });
 
 
@@ -821,4 +844,89 @@ test("native business denial revokes warm catalog and model accessors cannot mut
 	await assert.rejects(provider.refreshModels(context),/business 403/);
 	assert.deepEqual(provider.getModels(),[]);assert.deepEqual(stored.models,[]);
 	assert.throws(()=>provider.streamSimple(filtered,{},{}),/not authorized/);
+});
+
+test("callback rejects an oversized POST without consuming the valid login nonce", async () => {
+	let oversizeStatus;
+	const interaction = { signal, notify(event) {
+		const url = new URL(event.url);
+		const callback = new URL(`http://127.0.0.1:${url.searchParams.get("port")}/callback`);
+		const params = new URLSearchParams({ code: url.searchParams.get("code"), tempToken: "mock-temp-token", siteId: "1" });
+		void (async () => {
+			const tooLarge = await fetch(callback.href, { method: "POST", body: "x=" + "a".repeat(9000) });
+			oversizeStatus = tooLarge.status;
+			await tooLarge.text();
+			await fetch(callback.href, { method: "POST", body: params });
+		})();
+	}, prompt() { return new Promise(() => {}); } };
+	const oauth = createDevecoOAuth(profile, async url => url.includes("temptoken/check") ? new Response(syntheticJwt) : jwtCheckResponse());
+	const credential = await oauth.login(interaction);
+	assert.equal(oversizeStatus, 413);
+	assert.equal(credential.access, "synthetic-access");
+});
+
+test("custom DevEco gateways must explicitly identify their catalog even with a valid queue", () => {
+	assert.throws(() => parseDevecoProfile(JSON.stringify({ ...config, catalogFormat: "deveco-model-config",
+		queueEndpoint: "https://approved-models.huawei.com/queue" })), /must name its catalogEndpoint/);
+});
+
+test("all native HTTP errors are redacted and safe retry headers retained", async () => {
+	for (const status of [400, 429, 500]) {
+		const gateway = mockGatewayTransport(gatewayProfile, async () => Response.json({ error: { message: "PRIVATE_FIXTURE" } },
+			{ status, headers: { "retry-after": "7", "retry-after-ms": "2000" } }));
+		const response = await gateway.send(gateway.start({ maxRetries: 0 }));
+		assert.equal(response.status, status);
+		assert.equal(response.headers.get("retry-after"), "7");
+		assert.equal(response.headers.get("retry-after-ms"), "2000");
+		const result = await response.text();
+		assert.match(result, new RegExp(`HTTP ${status}`));
+		assert.doesNotMatch(result, /PRIVATE_FIXTURE/);
+	}
+});
+
+test("actual Pi adapter sanitizes a split midstream error without replaying the request", async () => {
+	const provider = createDevecoProvider(gatewayProfile);
+	const model = { ...config.models[0], provider: "deveco", api: "openai-completions", baseUrl: gatewayProfile.modelBaseUrl };
+	let calls = 0;
+	const first = 'data: ' + JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: model.id,
+		choices: [{ index: 0, delta: { role: "assistant", content: "partial answer" }, finish_reason: null }] }) + "\n\n";
+	const chunks = [first + 'data: {"error":{"type":"ModelServiceRateLimit","code":"403","message":"PRIVATE_', 'FIXTURE"}}\n\n'];
+	const result = await provider.streamSimple(model, normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: 1 }] }), {
+		apiKey: "synthetic-access", maxRetries: 0, fetch: async () => {
+			calls++;
+			const encoder = new TextEncoder();
+			return new Response(new ReadableStream({ start(c) { for (const chunk of chunks) c.enqueue(encoder.encode(chunk)); c.close(); } }), { headers: { "content-type": "text/event-stream" } });
+		},
+	}).result();
+	assert.equal(calls, 1);
+	assert.equal(result.stopReason, "error");
+	assert.match(result.errorMessage, /ModelServiceRateLimit/);
+	assert.doesNotMatch(result.errorMessage, /PRIVATE_FIXTURE/);
+	assert.ok(result.content.some(block => block.type === "text" && block.text.includes("partial answer")));
+});
+
+test("real Pi streamSimple disables thinking on empty approved/catalog tier intersection", async () => {
+	const approved = parseDevecoProfile(JSON.stringify({ ...config, catalogFormat: "deveco-model-config",
+		catalogEndpoint: "https://approved-models.huawei.com/modelConfig", models: [{ ...config.models[0], reasoning: true, reasoningEfforts: ["low", "high"] }] }));
+	const catalog = structuredClone(nestedCatalog);
+	catalog.body.inner_models[0].model_configs[0].reasoning_effort = JSON.stringify(["max"]);
+	const provider = createDevecoProvider(approved, async () => Response.json(catalog));
+	await provider.refreshModels({ credential: { ...saved, devecoBinding: approved.binding }, signal, allowNetwork: true,
+		async publish({update}) { update?.(); return true; } });
+	const model = provider.getModels()[0];
+	assert.deepEqual(model.reasoningEfforts, []);
+	let calls = 0;
+	const result = await provider.streamSimple(model, normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: 1 }] }), {
+		apiKey: "synthetic-access", maxRetries: 0, reasoning: "high", fetch: async (input, init) => {
+			calls++;
+			const body = await new Request(input, init).json();
+			assert.equal(body.chat_template_kwargs.enable_thinking, false);
+			assert.deepEqual(body.thinking, { type: "disabled" });
+			assert.equal(body.reasoning_effort, undefined);
+			return toSse('data: ' + JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: model.id,
+				choices: [{ index: 0, delta: { role: "assistant", content: "answer" }, finish_reason: "stop" }] }) + "\n\ndata: [DONE]\n\n");
+		},
+	}).result();
+	assert.equal(calls, 1);
+	assert.equal(result.stopReason, "stop", result.errorMessage);
 });

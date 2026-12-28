@@ -178,7 +178,7 @@ async function runAuthLogoutCommand(
 async function runAuthCommand(
 	args: string[],
 	commandName = APP_NAME,
-	providers: readonly Provider[] = [],
+	authProviders?: () => readonly Provider[],
 ): Promise<boolean> {
 	if (isAuthCommandHelp(args)) {
 		printAuthCommandHelp(commandName === APP_NAME ? undefined : commandName);
@@ -186,19 +186,29 @@ async function runAuthCommand(
 	}
 	if (args[0] === "auth" && args[1] === "login") {
 		// main() already applied --offline.
-		process.exitCode = await runAuthLoginCommand(
-			args.slice(2).filter((arg) => arg !== "--offline"),
-			commandName,
-			providers,
-		);
+		try {
+			process.exitCode = await runAuthLoginCommand(
+				args.slice(2).filter((arg) => arg !== "--offline"),
+				commandName,
+				authProviders?.() ?? [],
+			);
+		} catch {
+			console.error(chalk.red("Error: Failed to configure authentication provider."));
+			process.exitCode = 1;
+		}
 		return true;
 	}
 	if (args[0] === "auth" && args[1] === "logout") {
-		process.exitCode = await runAuthLogoutCommand(
-			args.slice(2).filter((arg) => arg !== "--offline"),
-			commandName,
-			providers,
-		);
+		try {
+			process.exitCode = await runAuthLogoutCommand(
+				args.slice(2).filter((arg) => arg !== "--offline"),
+				commandName,
+				authProviders?.() ?? [],
+			);
+		} catch {
+			console.error(chalk.red("Error: Failed to configure authentication provider."));
+			process.exitCode = 1;
+		}
 		return true;
 	}
 
@@ -228,7 +238,7 @@ async function runAuthCommand(
 		if (command.kind !== "check") {
 			const signal = AbortSignal.timeout(15_000);
 			const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false, signal });
-			for (const provider of providers) modelRuntime.registerNativeProvider(provider);
+			for (const provider of authProviders?.() ?? []) modelRuntime.registerNativeProvider(provider);
 			const credential = await resolveCredentialForPrint(
 				parsed,
 				modelRuntime,
@@ -246,9 +256,22 @@ async function runAuthCommand(
 		try {
 			const credentials = command.noRefresh ? new ReadOnlyAuthStorage() : AuthStorage.create();
 			const modelRuntime = await createAuthCheckModelRuntime(credentials);
+			const providers = authProviders?.() ?? [];
 			for (const provider of providers) modelRuntime.registerNativeProvider(provider);
 			result = await checkProviderAuth(parsed, modelRuntime, { refresh: !command.noRefresh });
-			if (command.credentials && result.status === "ready") {
+			if (command.noRefresh && result.status === "ready") {
+				// Host-native OAuth providers can validate a stored credential locally
+				// without refreshing it (e.g. binding it to the configured gateway).
+				const nativeOAuth = providers.find((provider) => provider.id === result.provider)?.auth.oauth;
+				if (nativeOAuth) {
+					const stored = await credentials.read(result.provider);
+					if (stored?.type !== "oauth") throw new Error("Invalid native OAuth state");
+					await nativeOAuth.toAuth(stored);
+					// Return only this exact locally validated snapshot when explicitly requested.
+					if (command.credentials) credential = stored.access;
+				}
+			}
+			if (command.credentials && result.status === "ready" && !credential) {
 				credential = await getProviderCredential(result.provider, modelRuntime, credentials, {
 					refresh: !command.noRefresh,
 				});
@@ -659,7 +682,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		process.env.PI_SKIP_VERSION_CHECK = "1";
 	}
 
-	if (await runAuthCommand(args, commandName, args[0] === "auth" ? options?.authProviders?.() : undefined)) {
+	if (await runAuthCommand(args, commandName, options?.authProviders)) {
 		return;
 	}
 

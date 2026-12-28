@@ -77,7 +77,10 @@ async function launch(args, projectTrustFactory) {
 	await main(args, {
 		branding,
 		authProviders: () => {
-			if (!args.some((arg) => arg === "deveco" || arg === "--provider=deveco" || arg.startsWith("deveco/") || arg.startsWith("--model=deveco/"))) return [];
+			if (!args.some((arg) => {
+				const ref = arg.replace(/^--(?:provider|model)=/, "").split("/", 1)[0].trim().toLowerCase();
+				return ref === "deveco" || ref === "huawei deveco";
+			})) return [];
 			const provider = configuredDevecoProvider();
 			return provider ? [provider] : [];
 		},
