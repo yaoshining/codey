@@ -1,4 +1,4 @@
-// Opt-in native provider for the Huawei DevEco model gateway.
+// Native provider for the Huawei DevEco model gateway.
 // Implements DevEco Code's own Huawei-account login (tempToken -> JWT ->
 // jwToken/check) in-process, matching the public opencode-deveco wire
 // protocol. The gateway receives Codey's own client identity; DevEco Code's
@@ -13,6 +13,10 @@ import { oauthErrorHtml, oauthSuccessHtml } from "../../packages/ai/src/utils/oa
 const PROVIDER_ID = "deveco";
 const PROVIDER_NAME = "Huawei DevEco";
 const CATALOG_LIMIT = 500;
+const MAX_DISCOVERED_CONTEXT = 10_000_000;
+const MAX_DISCOVERED_OUTPUT = 1_000_000;
+const UNKNOWN_PRICING = "pricing unknown";
+const UNKNOWN_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const ACCESS_TOKEN_EXPIRES_MS = 30 * 60 * 1000;
 const LOGIN_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -69,11 +73,19 @@ function positiveInteger(value, field) {
 	return value;
 }
 
-// Only an explicit host-side profile enables the provider. Endpoints default to
-// the public DevEco gateway addresses the opencode-deveco project uses; no
-// client secret, credential import, or subscription claim is assumed.
+// An explicit profile remains an optional operator-defined allowlist.
+// Auto discovery is a separate fixed configuration, not an option accepted
+// from the JSON profile or any remote service.
 export function parseDevecoProfile(raw) {
 	if (!raw) return undefined;
+	return parseProfile(raw, false);
+}
+
+export function defaultDevecoProfile() {
+	return parseProfile("{}", true);
+}
+
+function parseProfile(raw, discover) {
 	if (typeof raw !== "string" || raw.length > 64 * 1024) throw new Error("Invalid DevEco OAuth profile size.");
 	let profile;
 	try { profile = JSON.parse(raw); } catch { throw new Error("Invalid CODEY_DEVECO_OAUTH_PROFILE JSON."); }
@@ -93,11 +105,11 @@ export function parseDevecoProfile(raw) {
 		callbackPorts.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) {
 		throw new Error("Invalid DevEco callback ports.");
 	}
-	if (!Array.isArray(profile.models) || !profile.models.length || profile.models.length > CATALOG_LIMIT) {
+	if (!discover && (!Array.isArray(profile.models) || !profile.models.length || profile.models.length > CATALOG_LIMIT)) {
 		throw new Error("DevEco requires approved model capability metadata; model IDs and limits must not be guessed.");
 	}
 	const models = new Map();
-	for (const model of profile.models) {
+	for (const model of (discover ? [] : profile.models)) {
 		if (!model || typeof model.id !== "string" || !/^[A-Za-z0-9._:/-]{1,200}$/.test(model.id) ||
 			models.has(model.id) || typeof model.name !== "string" || !model.name.trim() ||
 			model.name.length > 200 || !model.cost || typeof model.reasoning !== "boolean" ||
@@ -153,11 +165,14 @@ export function parseDevecoProfile(raw) {
 	// Bind the credential/cache to the exact login and gateway configuration.
 	const binding = createHash("sha256").update([
 		loginBaseUrl, authPath, tempTokenCheckPath, jwtTokenCheckPath, appId, site, modelBaseUrl,
-		catalogFormat, catalogEndpoint, queueEndpoint ?? "",
+		catalogFormat, discover ? DEVECO_DEFAULTS.catalogEndpoint : catalogEndpoint, queueEndpoint ?? "",
+		// The fixed gateway's generated version query is compatibility metadata,
+		// not a different login destination. Keep default logins across upgrades.
+		...(discover ? ["authenticated-catalog-v1"] : []),
 	].join("\0")).digest("hex");
 	return {
 		loginBaseUrl, authPath, tempTokenCheckPath, jwtTokenCheckPath, appId, site, callbackPorts,
-		modelBaseUrl, binding, models, catalogFormat, catalogEndpoint, queueEndpoint,
+		modelBaseUrl, binding, models, catalogFormat, catalogEndpoint, queueEndpoint, discover,
 	};
 }
 
@@ -473,9 +488,27 @@ function source(profile, credential) {
 	return `${profile.binding}:${credential.devecoLoginId}`;
 }
 
-// Native DevEco discovery uses a nested modelConfig response. Intersect it
-// with explicit authorized metadata; never infer billing or enable unapproved
-// model IDs. This parser is independently implemented for the public wire shape.
+// Dynamic records may authorize only capabilities explicitly returned by the
+// authenticated modelConfig endpoint. Do not trust remote display names, costs,
+// routing URLs, headers, or other arbitrary model metadata.
+function discoveredModel(profile, record) {
+	if (!record || typeof record.id !== "string" || !/^[A-Za-z0-9._:/-]{1,200}$/.test(record.id) ||
+		!Number.isSafeInteger(record.contextWindow) || record.contextWindow <= 0 || record.contextWindow > MAX_DISCOVERED_CONTEXT ||
+		!Number.isSafeInteger(record.maxTokens) || record.maxTokens <= 0 || record.maxTokens > MAX_DISCOVERED_OUTPUT ||
+		record.maxTokens > record.contextWindow || !Array.isArray(record.input) || !record.input.includes("text") ||
+		!record.input.every(kind => kind === "text" || kind === "image") || typeof record.reasoning !== "boolean") return undefined;
+	const efforts = record.reasoning ? knownEfforts(record.reasoningEfforts) : [];
+	return {
+		id: record.id, name: `${record.id} (${UNKNOWN_PRICING})`, label: UNKNOWN_PRICING,
+		contextWindow: record.contextWindow, maxTokens: record.maxTokens, input: [...new Set(record.input)],
+		reasoning: record.reasoning, reasoningEfforts: efforts,
+		thinkingLevelMap: Object.fromEntries(EFFORT_ORDER.filter(level => level !== "none").map(level => [level, efforts.includes(level) ? level : null])),
+		// Pi currently requires numeric cost; zero is an accounting sentinel,
+		// not an assertion of free usage. The model name and label make this explicit.
+		cost: { ...UNKNOWN_COST }, provider: PROVIDER_ID, api: "openai-completions", baseUrl: profile.modelBaseUrl,
+	};
+}
+
 function readCatalog(profile, payload) {
 	if (profile.catalogFormat === "openai") {
 		if (!Array.isArray(payload?.data) || payload.data.length > 10_000) {
@@ -488,33 +521,48 @@ function readCatalog(profile, payload) {
 		throw new Error("Invalid DevEco model configuration.");
 	}
 	const discovered = [];
+	const seen = new Set();
+	const duplicates = new Set();
 	for (const group of groups) {
 		if (!Array.isArray(group?.model_configs) || group.model_configs.length > CATALOG_LIMIT) {
 			throw new Error("Invalid DevEco model configuration group.");
 		}
 		for (const record of group.model_configs) {
-			const approved = profile.models.get(record?.model_id);
-			if (!approved) continue;
+			const id = record?.model_id;
+			const approved = profile.models.get(id);
+			if (!approved && !profile.discover) continue;
+			if (profile.discover) {
+				if (typeof id !== "string" || !/^[A-Za-z0-9._:/-]{1,200}$/.test(id)) continue;
+				if (seen.has(id)) { duplicates.add(id); continue; }
+				seen.add(id);
+				if (seen.size > CATALOG_LIMIT) throw new Error("DevEco catalog exceeds model limit.");
+			}
 			const limit = (value) => {
 				if (typeof value === "string" && /^[1-9][0-9]{0,9}$/.test(value)) value = Number(value);
 				return Number.isSafeInteger(value) && value > 0 ? value : undefined;
 			};
 			const contextWindow = limit(record.context_window);
 			const maxTokens = limit(record.output);
-			// Prefer bounded, complete capabilities rather than default guesses.
 			if (!contextWindow || !maxTokens || !Array.isArray(record.input_modalities) ||
 				!record.input_modalities.includes("text")) continue;
-			const context = Math.min(contextWindow, approved.contextWindow);
-			discovered.push({
-				id: approved.id, contextWindow: context,
-				maxTokens: Math.min(maxTokens, approved.maxTokens, context),
-				input: approved.input.filter((modality) => record.input_modalities.includes(modality)),
-				reasoning: approved.reasoning && record.thinking_mode === "on",
-				reasoningEfforts: catalogEfforts(record.reasoning_effort),
-			});
+			if (profile.discover) {
+				discovered.push({ id, contextWindow, maxTokens,
+					input: ["text", "image"].filter(modality => record.input_modalities.includes(modality)),
+					reasoning: record.thinking_mode === "on", reasoningEfforts: catalogEfforts(record.reasoning_effort),
+				});
+			} else {
+				const context = Math.min(contextWindow, approved.contextWindow);
+				discovered.push({
+					id: approved.id, contextWindow: context,
+					maxTokens: Math.min(maxTokens, approved.maxTokens, context),
+					input: approved.input.filter((modality) => record.input_modalities.includes(modality)),
+					reasoning: approved.reasoning && record.thinking_mode === "on",
+					reasoningEfforts: catalogEfforts(record.reasoning_effort),
+				});
+			}
 		}
 	}
-	return discovered;
+	return profile.discover ? discovered.filter(record => !duplicates.has(record.id)) : discovered;
 }
 
 function boundedModel(profile, record) {
@@ -763,7 +811,19 @@ async function prepareSseResponse(response, attempt, release, detach, signal) {
 export function createDevecoProvider(profile, request = globalThis.fetch, streams = openAICompletionsApi()) {
 	let models = [];
 	let activeSource;
+	let activeAccessHash;
 	const oauth = createDevecoOAuth(profile, request);
+	const accessHash = (access) => createHash("sha256").update(access).digest("hex");
+	if (profile.discover) {
+		const toAuth = oauth.toAuth;
+		oauth.toAuth = async (credential) => {
+			const auth = await toAuth(credential);
+			// A token renewal may happen separately from catalog refresh. It can
+			// update the credential only for the same login instance.
+			if (activeSource === source(profile, credential)) activeAccessHash = accessHash(auth.apiKey);
+			return auth;
+		};
+	}
 	const runtimeId = randomUUID();
 	const scopedOptions = (model, options) => {
 		if (profile.catalogFormat !== "deveco-model-config") {
@@ -776,6 +836,7 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 			} };
 		}
 		const transport = options?.fetch ?? request;
+		const requestSource = activeSource;
 		// Derive opaque identifiers from Codey's own session, not project paths
 		// or Huawei client identities. Bind continuity to the active login.
 		const continuity = !options?.disableContinuation && typeof options?.sessionId === "string" && options.sessionId.length > 0;
@@ -816,6 +877,10 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 				headers.set("content-type", "application/json");
 				headers.delete("content-length");
 				const auth = headers.get("authorization");
+				if (profile.discover && (activeSource !== requestSource || !activeAccessHash ||
+					!auth?.startsWith("Bearer ") || accessHash(auth.slice(7)) !== activeAccessHash)) {
+					throw new Error("DevEco request requires the credential belonging to the authenticated catalog.");
+				}
 				const transportSignal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
 				const signals = [...new Set([options?.signal, transportSignal].filter(Boolean))];
 				const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
@@ -869,15 +934,15 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 			},
 		};
 	};
-	const asModel = (record) => boundedModel(profile, record);
+	const asModel = (record) => profile.discover ? discoveredModel(profile, record) : boundedModel(profile, record);
 	const canonicalModel = (requested) => {
 		const approved = profile.models.get(requested?.id);
 		const discovered = models.find(item => item.id === requested?.id);
-		if (!approved || (activeSource && !discovered)) throw new Error("DevEco model is not authorized by the current catalog.");
+		if (profile.discover ? !activeSource || !discovered : !approved || (activeSource && !discovered)) throw new Error("DevEco model is not authorized by the current catalog.");
 		return structuredClone(asModel(discovered ?? approved));
 	};
 	const restoredModel = (model) => {
-		if (!model || model.provider !== PROVIDER_ID || !profile.models.has(model.id)) return undefined;
+		if (!model || model.provider !== PROVIDER_ID || (!profile.discover && !profile.models.has(model.id))) return undefined;
 		if (profile.catalogFormat === "deveco-model-config" && (!Number.isSafeInteger(model.contextWindow) || model.contextWindow <= 0 ||
 			!Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0 || model.maxTokens > model.contextWindow ||
 			!Array.isArray(model.input) || !model.input.includes("text") || typeof model.reasoning !== "boolean")) return undefined;
@@ -892,16 +957,27 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 		async refreshModels(context) {
 			const credential = context.credential;
 			if (!credential) {
-				await context.publish({ update: () => { models = []; activeSource = undefined; } });
+				await context.publish({ ...(profile.discover && context.stored ? { persist: null } : {}), update: () => { models = []; activeSource = undefined; activeAccessHash = undefined; } });
 				return;
 			}
-			assertCredential(profile, credential);
+			try {
+				assertCredential(profile, credential);
+				if (profile.discover) await oauth.toAuth(credential);
+			} catch (error) {
+				await context.publish({ update: () => { models = []; activeSource = undefined; activeAccessHash = undefined; } });
+				throw error;
+			}
 			const catalogSource = source(profile, credential);
-			const restored = activeSource === catalogSource ? models : context.stored?.source === catalogSource &&
+			let restored = activeSource === catalogSource ? models : context.stored?.source === catalogSource &&
 				Array.isArray(context.stored.models) && context.stored.models.length <= CATALOG_LIMIT
 				? context.stored.models.map(restoredModel).filter(Boolean)
 				: [];
-			if (!await context.publish({ update: () => { models = restored; activeSource = catalogSource; } }) ||
+			if (profile.discover) {
+				const counts = new Map();
+				for (const model of restored) counts.set(model.id, (counts.get(model.id) ?? 0) + 1);
+				restored = restored.filter(model => counts.get(model.id) === 1);
+			}
+			if (!await context.publish({ update: () => { models = restored; activeSource = catalogSource; activeAccessHash = accessHash(credential.access); } }) ||
 				!context.allowNetwork || context.signal.aborted) return;
 			const response = await request(profile.catalogEndpoint, {
 				headers: { authorization: `Bearer ${credential.access}`, accept: "application/json" },
@@ -911,17 +987,24 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 				update: () => { models = []; activeSource = catalogSource; } });
 			let catalog;
 			if (response.ok) {
-				try { catalog = await response.json(); } catch { throw new Error("Invalid DevEco model catalog JSON."); }
+				try { catalog = await response.json(); } catch {
+					if (profile.discover) await invalidateCatalog();
+					throw new Error("Invalid DevEco model catalog JSON.");
+				}
 			} else catalog = await readErrorJson(response);
 			context.signal.throwIfAborted();
 			const error = gatewayError(catalog);
 			const denied = [401, 403].includes(response.status) || ["401", "403", "access_denied", "insufficient_scope"].includes(error.code) ||
 				["authentication_error", "permission_error"].includes(error.type);
-			if (denied) await invalidateCatalog();
+			if (denied || (profile.discover && response.ok && catalog?.code !== 200)) await invalidateCatalog();
 			if (!response.ok || denied || (profile.catalogFormat === "deveco-model-config" && catalog?.code !== 200 && error.code)) {
 				throw new Error(`DevEco model catalog ${denied ? "access denied" : "request failed"} (${responseStatus(response.status, error)}).`);
 			}
-			const records = readCatalog(profile, catalog);
+			let records;
+			try { records = readCatalog(profile, catalog); } catch (error) {
+				if (profile.discover) await invalidateCatalog();
+				throw error;
+			}
 			const refreshed = [...new Map(records.map(asModel).filter(Boolean).map((model) => [model.id, model])).values()];
 			context.signal.throwIfAborted();
 			await context.publish({ persist: { models: structuredClone(refreshed), checkedAt: Date.now(), source: catalogSource },
@@ -929,7 +1012,7 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 		},
 		filterModels(catalog, credential) {
 			try { assertCredential(profile, credential); } catch { return []; }
-			if (activeSource !== source(profile, credential)) return [];
+			if (activeSource !== source(profile, credential) || (profile.discover && credential.devecoIsRealName === false)) return [];
 			return structuredClone(models.filter((model) => catalog.some((item) => item?.id === model.id)));
 		},
 		chatApis: ["openai-completions"],
@@ -945,11 +1028,15 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 }
 
 export function configuredDevecoProvider(env = process.env) {
-	const profile = parseDevecoProfile(env.CODEY_DEVECO_OAUTH_PROFILE);
-	return profile ? createDevecoProvider(profile) : undefined;
+	const profile = parseDevecoProfile(env.CODEY_DEVECO_OAUTH_PROFILE) ?? defaultDevecoProfile();
+	return createDevecoProvider(profile);
 }
 
 export default function devecoProviderExtension(pi) {
 	const provider = configuredDevecoProvider();
-	if (provider) pi.registerProvider(provider);
+	// Only ordinary interactive Codey needs to defer post-login selection until
+	// the dynamic catalog arrives. Passive ACP/host discovery must not initiate
+	// a network refresh through Pi's initial-model recommendation path.
+	if (!process.env.CODEY_DEVECO_OAUTH_PROFILE) provider.getDefaultModelId = () => undefined;
+	pi.registerProvider(provider);
 }

@@ -4,9 +4,20 @@
 
 在普通 `codey` 中运行 `/login`，从菜单列出的服务商中选择账户登录或 API key 登录。已有账户登录和 API key 由 Codey 本地保管。运行 `/model` 选择可用模型。`/logout` 移除已保存凭据，环境变量提供的密钥继续生效。
 
-## 华为 DevEco（Codey 0.2.0）
+## 华为 DevEco（原生 Provider）
 
-原生 Huawei DevEco provider 的 ID 是 `deveco`。它与 `opencode` 或 `deepseek` 下的同名模型不是同一个调用渠道。启用前必须在运行 Codey 的宿主进程配置 `CODEY_DEVECO_OAUTH_PROFILE`，列出你获授权的模型和能力。以下是已验收的 DeepSeek V4.1 Flash 模型配置示例；`cost` 是本地用量估算配置，示例数值不是华为报价，请依实际服务条款填写。不要自动承诺免费或账号一定有模型权限。
+从 Codey 0.2.1 开始，直接执行 `/login` → **Sign in with an account** → **Huawei DevEco**，在浏览器完成本人授权。Codey 自动查询华为账号实际可用的模型目录，再通过 `/model` 选择 `[deveco]`。也可以在终端使用下面的命令：
+
+```bash
+codey auth login deveco
+codey --list-models deveco
+```
+
+授权成功后在 Y3 中刷新 Codey provider 即可看到 `deveco/<模型 ID>`；Y3 只读取本机已授权模型缓存，不会再次发起 OAuth 或网络目录查询。自动发现模式不需要环境变量、额外代理或 ACP；服务商 ID 为 `deveco`，不是 `opencode` 或 `deepseek`。目录未提供可信价格时显示 `pricing unknown`，用量成本数字不能视作真实报价或免费承诺。若之前使用 0.2.0 显式 profile，升级后取消该变量并通过普通 Codey 重新本人授权一次即可切换默认发现模式；若继续使用高级 profile 则仍需为该配置授权。
+
+### Codey 0.2.0 与高级显式配置
+
+原生 Huawei DevEco provider 的 ID 是 `deveco`。它与 `opencode` 或 `deepseek` 下的同名模型不是同一个调用渠道。已发布的 0.2.0 启用前必须在运行 Codey 的宿主进程配置 `CODEY_DEVECO_OAUTH_PROFILE`，列出你获授权的模型和能力。在支持默认自动发现的版本中，下面的显式配置可以作为更严格的运营者模型白名单。以下是已验收的 DeepSeek V4.1 Flash 模型配置示例；`cost` 是本地用量估算配置，示例数值不是华为报价，请依实际服务条款填写。不要自动承诺免费或账号一定有模型权限。
 
 ```bash
 export CODEY_DEVECO_OAUTH_PROFILE='{"models":[{"id":"DeepSeek-V4.1-Flash-1214","name":"DeepSeek V4.1 Flash","reasoning":true,"input":["text","image"],"contextWindow":1000000,"maxTokens":131072,"cost":{"input":1,"output":1,"cacheRead":1,"cacheWrite":1}}]}'

@@ -7,11 +7,34 @@ project, which has been verified to reach Huawei's DeepSeek models after a
 Huawei-account sign-in. Codey runs the same protocol inside its own provider —
 no ACP, no sidecar proxy, no imported DevEco Code credentials.
 
-The provider registers a native openai-completions provider only when the host
-sets `CODEY_DEVECO_OAUTH_PROFILE` to a JSON object. Endpoints default to the
-public DevEco gateway the community project uses
-(`https://cn.devecostudio.huawei.com`); only the model allowlist is required.
-No default subscription entitlement, free usage, or zero cost is claimed.
+## Quick start (Codey 0.2.1+)
+
+1. In Codey, run `/login` and choose **Huawei DevEco** (or run
+   `codey auth login deveco`).
+2. Sign in to your China-region Huawei account in the browser.
+3. Codey requests the authorized model catalog from the fixed Huawei gateway.
+   Use `/model` (or `codey --list-models deveco`) to select an available model.
+   For Y3, refresh the Codey provider after normal Codey login. The passive
+   Codey ACP discovery reads the cached `deveco/<model-id>` entries; it does
+   not initiate Huawei OAuth or a catalog network request. If no models appear,
+   renew login or refresh the catalog in ordinary Codey and re-probe.
+
+No environment variable, separately deployed proxy or ACP process is needed.
+Only authenticated catalog entries with supported model IDs, text input, sane
+context and output limits are listed. Unadvertised reasoning levels are not
+invented. Unknown pricing is shown as `pricing unknown`; the numeric zero
+accounting sentinel is not a price or a claim of free usage. Token usage can be
+shown, but the actual charges/credits depend on Huawei's service and account.
+
+## Optional advanced profile
+
+For operators who require a narrower allowlist, explicit price estimates or a
+custom approved Huawei gateway, set `CODEY_DEVECO_OAUTH_PROFILE` to a JSON
+object. Endpoints default to the public DevEco gateway the community project
+uses (`https://cn.devecostudio.huawei.com`); the model allowlist is required in
+this mode. An old explicit profile's credentials and cache are not reused in
+normal automatic discovery mode: remove the variable and sign in again when
+switching. No default subscription entitlement or free usage is claimed.
 
 Required fields:
 - `models`: approved model capability records (id, name, reasoning, input,
@@ -98,7 +121,7 @@ Compared against [opencode-deveco `93eb424`](https://github.com/wenyinos/opencod
 ## Live acceptance
 
 Use an empty temporary `HOME`, temporary `CODEY_CODING_AGENT_DIR` and an empty
-working directory. Load only the DevEco profile. Use `codey auth login deveco`
+working directory. Test default discovery with no profile variable set. Use `codey auth login deveco`
 and consent to the Huawei account in a browser; never reuse an existing
 Huawei/DevEco token file. Verify the refresh grant using the newly issued
 credential, then check the authenticated catalog (`codey --list-models deveco`).
