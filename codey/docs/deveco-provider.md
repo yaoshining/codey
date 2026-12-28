@@ -7,13 +7,17 @@ project, which has been verified to reach Huawei's DeepSeek models after a
 Huawei-account sign-in. Codey runs the same protocol inside its own provider —
 no ACP, no sidecar proxy, no imported DevEco Code credentials.
 
-## Quick start
+## Quick start (Codey 0.2.1+)
 
 1. In Codey, run `/login` and choose **Huawei DevEco** (or run
    `codey auth login deveco`).
 2. Sign in to your China-region Huawei account in the browser.
 3. Codey requests the authorized model catalog from the fixed Huawei gateway.
    Use `/model` (or `codey --list-models deveco`) to select an available model.
+   For Y3, refresh the Codey provider after normal Codey login. The passive
+   Codey ACP discovery reads the cached `deveco/<model-id>` entries; it does
+   not initiate Huawei OAuth or a catalog network request. If no models appear,
+   renew login or refresh the catalog in ordinary Codey and re-probe.
 
 No environment variable, separately deployed proxy or ACP process is needed.
 Only authenticated catalog entries with supported model IDs, text input, sane

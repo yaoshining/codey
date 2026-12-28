@@ -165,7 +165,9 @@ function parseProfile(raw, discover) {
 	// Bind the credential/cache to the exact login and gateway configuration.
 	const binding = createHash("sha256").update([
 		loginBaseUrl, authPath, tempTokenCheckPath, jwtTokenCheckPath, appId, site, modelBaseUrl,
-		catalogFormat, catalogEndpoint, queueEndpoint ?? "",
+		catalogFormat, discover ? DEVECO_DEFAULTS.catalogEndpoint : catalogEndpoint, queueEndpoint ?? "",
+		// The fixed gateway's generated version query is compatibility metadata,
+		// not a different login destination. Keep default logins across upgrades.
 		...(discover ? ["authenticated-catalog-v1"] : []),
 	].join("\0")).digest("hex");
 	return {
@@ -952,9 +954,6 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 		baseUrl: profile.modelBaseUrl,
 		auth: { oauth },
 		getModels: () => structuredClone(models),
-		// No account recommendation is inferred; the TUI waits for the
-		// dynamic catalog before offering its ordinary first-model fallback.
-		...(profile.discover ? { getDefaultModelId: () => undefined } : {}),
 		async refreshModels(context) {
 			const credential = context.credential;
 			if (!credential) {
@@ -1035,5 +1034,9 @@ export function configuredDevecoProvider(env = process.env) {
 
 export default function devecoProviderExtension(pi) {
 	const provider = configuredDevecoProvider();
-	if (provider) pi.registerProvider(provider);
+	// Only ordinary interactive Codey needs to defer post-login selection until
+	// the dynamic catalog arrives. Passive ACP/host discovery must not initiate
+	// a network refresh through Pi's initial-model recommendation path.
+	if (!process.env.CODEY_DEVECO_OAUTH_PROFILE) provider.getDefaultModelId = () => undefined;
+	pi.registerProvider(provider);
 }

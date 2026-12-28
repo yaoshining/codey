@@ -6,14 +6,14 @@
 
 ## 华为 DevEco（原生 Provider）
 
-支持默认自动发现的版本中，直接执行 `/login` → **Sign in with an account** → **Huawei DevEco**，在浏览器完成本人授权。Codey 自动查询华为账号实际可用的模型目录，再通过 `/model` 选择 `[deveco]`。也可以在终端使用下面的命令：
+从 Codey 0.2.1 开始，直接执行 `/login` → **Sign in with an account** → **Huawei DevEco**，在浏览器完成本人授权。Codey 自动查询华为账号实际可用的模型目录，再通过 `/model` 选择 `[deveco]`。也可以在终端使用下面的命令：
 
 ```bash
 codey auth login deveco
 codey --list-models deveco
 ```
 
-自动发现模式不需要环境变量、额外代理或 ACP；服务商 ID 为 `deveco`，不是 `opencode` 或 `deepseek`。目录未提供可信价格时显示 `pricing unknown`，用量成本数字不能视作真实报价或免费承诺。若之前使用显式 profile，取消该变量并重新本人授权即可切换默认发现模式。
+授权成功后在 Y3 中刷新 Codey provider 即可看到 `deveco/<模型 ID>`；Y3 只读取本机已授权模型缓存，不会再次发起 OAuth 或网络目录查询。自动发现模式不需要环境变量、额外代理或 ACP；服务商 ID 为 `deveco`，不是 `opencode` 或 `deepseek`。目录未提供可信价格时显示 `pricing unknown`，用量成本数字不能视作真实报价或免费承诺。若之前使用 0.2.0 显式 profile，升级后取消该变量并通过普通 Codey 重新本人授权一次即可切换默认发现模式；若继续使用高级 profile 则仍需为该配置授权。
 
 ### Codey 0.2.0 与高级显式配置
 

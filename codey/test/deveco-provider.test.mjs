@@ -1042,3 +1042,110 @@ test("default discovered models stream natively with the current login credentia
 	assert.equal(expired.stopReason, "error");
 	assert.equal(calls, 1);
 });
+
+
+test("native login persists a default catalog that Codey's passive Y3 ACP discovery lists without network or profile", (t) => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "codey-deveco-acp-")));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const resolver = new URL("../../packages/coding-agent/src/experimental/source-resolver.ts", import.meta.url);
+	const runtimeModule = new URL("../../packages/coding-agent/src/core/model-runtime.ts", import.meta.url);
+	const modelResolver = new URL("../../packages/coding-agent/src/core/model-resolver.ts", import.meta.url);
+	const hostModule = new URL("../sandbox/macos/host-model.mjs", import.meta.url);
+	const acpModule = new URL("../sandbox/macos/acp.mjs", import.meta.url);
+	const providerModule = new URL("../extensions/deveco-provider.mjs", import.meta.url);
+	const script = `
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, existsSync } from "node:fs";
+import { Socket } from "node:net";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { setImmediate } from "node:timers/promises";
+import { ModelRuntime } from ${JSON.stringify(runtimeModule.href)};
+import { findInitialModel } from ${JSON.stringify(modelResolver.href)};
+import { hostModel } from ${JSON.stringify(hostModule.href)};
+import { runSandboxAcp } from ${JSON.stringify(acpModule.href)};
+import { defaultDevecoProfile, createDevecoProvider } from ${JSON.stringify(providerModule.href)};
+const root = process.argv[1];
+const home = join(root, "home");
+const agent = join(home, ".codey", "agent");
+const hostDir = join(root, "host");
+mkdirSync(agent, { recursive: true });
+mkdirSync(hostDir);
+const profile = defaultDevecoProfile();
+const runtime = await ModelRuntime.create({ authPath: join(agent, "auth.json"), modelsPath: join(agent, "models.json"), allowModelNetwork: false });
+let catalogRequests = 0;
+const provider = createDevecoProvider(profile, async (url, options) => {
+	if (url.includes("/temptoken/check")) return new Response(${JSON.stringify(syntheticJwt)});
+	if (url.includes("/jwToken/check")) return Response.json({status:true,userInfo:{accessToken:"synthetic-access",nationalCode:"CN",realName:true}});
+	assert.equal(url, profile.catalogEndpoint);
+	assert.equal(options.headers.authorization, "Bearer synthetic-access");
+	catalogRequests++;
+	return Response.json({code:200,body:{inner_models:[{model_configs:[{model_id:"synthetic-y3-model",context_window:8192,output:1024,input_modalities:["text"],thinking_mode:"on",reasoning_effort:'["low"]'}]}]}});
+});
+runtime.registerNativeProvider(provider);
+let callback;
+await runtime.login("deveco", "oauth", {
+	signal: new AbortController().signal,
+	notify(event) {
+		const url = new URL(event.url);
+		callback = "http://127.0.0.1:" + url.searchParams.get("port") + "/callback?code=" + url.searchParams.get("code") + "&tempToken=synthetic-temp&siteId=1";
+	},
+	prompt(prompt) { return prompt.type === "manual_code" ? Promise.resolve(callback) : new Promise(() => {}); },
+});
+const refresh = await runtime.refresh({ providers:["deveco"], allowNetwork:true });
+assert.equal(refresh.errors.size, 0);
+assert.ok(catalogRequests > 0);
+assert.ok(runtime.getAvailableSnapshot().some(model => model.provider === "deveco" && model.id === "synthetic-y3-model"));
+await runtime.dispose();
+const auth = readFileSync(join(agent, "auth.json"), "utf8");
+const cache = readFileSync(join(agent, "models-store.json"), "utf8");
+assert.ok(JSON.parse(cache).deveco.models.some(model => model.id === "synthetic-y3-model"));
+let connections = 0;
+function noNetwork() { connections++; throw new Error("Unexpected passive probe network"); }
+Socket.prototype.connect = noNetwork;
+globalThis.fetch = noNetwork;
+const input = new PassThrough();
+const stdout = new PassThrough();
+let host;
+let answer;
+const done = runSandboxAcp({ home, input, stdout, wireWrite(line) {
+	const event = JSON.parse(line);
+	if (event.id !== undefined) answer?.(event);
+}, async prepare(metadataOnly) {
+	assert.equal(metadataOnly, true);
+	host = await hostModel(home, undefined, hostDir);
+	assert.equal(host.warning, undefined);
+	const { defaultProvider, defaultModel, defaultThinkingLevel } = host.settings;
+	const selected = await findInitialModel({ scopedModels:[], isContinuing:false, defaultProvider, defaultModelId:defaultModel, modelRuntime: host.runtime });
+	return { runtime:host.runtime, model:selected.model, defaultThinkingLevel, managedProviders:host.managedProviders };
+}});
+async function rpc(id, method, params) {
+	const result = await new Promise(resolve => { answer = resolve; input.write(JSON.stringify({jsonrpc:"2.0",id,method,params}) + "\\n"); });
+	await setImmediate();
+	assert.equal(result.error, undefined, JSON.stringify(result.error));
+	return result.result;
+}
+try {
+	const init = await rpc(1,"initialize",{protocolVersion:1,clientInfo:{name:"t3-code-provider-test",version:"test"}});
+	assert.equal(init.agentCapabilities.loadSession,false);
+	const session = await rpc(2,"session/new",{cwd:root,mcpServers:[]});
+	const id = "deveco/synthetic-y3-model";
+	const model = session.models.availableModels.find(m => m.modelId === id);
+	assert.ok(model);
+	assert.deepEqual(model._meta["com.github.yaoshining.codey/subProvider"],{id:"deveco",displayName:"Huawei DevEco"});
+	assert.deepEqual(model._meta.reasoningEfforts.map(e=>e.value),["off","low"]);
+	assert.ok(session.configOptions.find(o=>o.id==="model").options.some(o=>o.value===id));
+	await rpc(3,"session/delete",{sessionId:session.sessionId});
+} finally { input.end(); await done; await host?.runtime.dispose(); }
+assert.equal(connections,0);
+assert.equal(readFileSync(join(agent,"auth.json"),"utf8"),auth);
+assert.equal(readFileSync(join(agent,"models-store.json"),"utf8"),cache);
+assert.equal(existsSync(join(agent,"models.json")),false);
+`;
+	const result = spawnSync(process.execPath, ["--import", resolver.href, "--input-type=module", "-e", script, root], {
+		cwd: root, env: { HOME: join(root, "home"), PATH: process.env.PATH, CODEY_CODING_AGENT_DIR: join(root, "home", ".codey", "agent") },
+		encoding: "utf8", timeout: 30_000,
+	});
+	assert.ifError(result.error);
+	assert.equal(result.status, 0, result.stderr);
+});

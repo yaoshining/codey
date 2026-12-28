@@ -2,6 +2,20 @@
 
 Codey has its own [Semantic Versioning](https://semver.org/) independently of the embedded Pi runtime. `codey --version` displays the Codey version; `codey --pi-version` displays the pinned Pi version. Releases use `codey-vMAJOR.MINOR.PATCH` tags. Increment PATCH for compatible fixes, MINOR for meaningful new capabilities (including incompatible changes while 0.x), and MAJOR for stable breaking changes. Update `codey/version.mjs` and this changelog together before tagging. Never overwrite a released tag or asset.
 
+## 0.2.1
+
+Simplifies the existing native Huawei DevEco integration; the embedded Pi runtime remains 1.12.0.
+
+### Fixed
+
+- Huawei DevEco is available in `/login` by default. After the user's browser consent, Codey automatically discovers the authenticated model catalog without an environment profile. Explicit `CODEY_DEVECO_OAUTH_PROFILE` remains an optional operator allowlist with tighter capability limits and local pricing estimates. Existing 0.2.0 profile-based users switching to default discovery should sign in once again.
+- Validate authenticated catalog IDs, limits, modalities and reasoning tiers, isolate the cache by login and gateway, and bind model transport to the current login's credential. Unknown catalog pricing is labeled clearly; local accounting is not an assertion of actual charges or free usage.
+- Preserve the passive Y3 Codey model discovery path: a normal Codey login writes the catalog and subsequent Y3 refresh exposes `deveco/<model-id>` without environment variables, extra ACP providers, a proxy or another OAuth request.
+
+### Release infrastructure
+
+- Ordinary pull requests and merges run code and installer checks but skip the five-platform release archive build, publishing and website synchronization. Formal version tags run the release pipeline.
+
 ## 0.2.0
 
 Codey adds an independently configurable native Huawei DevEco provider and a redesigned interactive terminal. The embedded Pi runtime remains 1.12.0.

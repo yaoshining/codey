@@ -47,20 +47,20 @@ The Codey launcher passes branding directly to the host. Pi runtime markers (`AI
 
 ## Install a published release
 
-Use the [latest GitHub Release](https://github.com/yaoshining/codey/releases/latest). Codey 0.2.0 packages support macOS arm64/x64, Linux arm64/x64 and native Windows x64, with locked production dependencies and verified model metadata. Installation requires Node.js 22.19+ for the native architecture and standard archive/checksum tools; it does not download Git source, run npm install, require sudo, or modify a global Pi installation.
+Use the [latest GitHub Release](https://github.com/yaoshining/codey/releases/latest). Codey 0.2.1 packages support macOS arm64/x64, Linux arm64/x64 and native Windows x64, with locked production dependencies and verified model metadata. Installation requires Node.js 22.19+ for the native architecture and standard archive/checksum tools; it does not download Git source, run npm install, require sudo, or modify a global Pi installation.
 
 ### macOS and Linux
 
 With curl:
 
 ```bash
-curl -fL --retry 3 https://github.com/yaoshining/codey/releases/download/codey-v0.2.0/install-release.sh -o install-codey.sh && bash install-codey.sh 0.2.0
+curl -fL --retry 3 https://github.com/yaoshining/codey/releases/download/codey-v0.2.1/install-release.sh -o install-codey.sh && bash install-codey.sh 0.2.1
 ```
 
 With wget:
 
 ```bash
-wget -O install-codey.sh https://github.com/yaoshining/codey/releases/download/codey-v0.2.0/install-release.sh && bash install-codey.sh 0.2.0
+wget -O install-codey.sh https://github.com/yaoshining/codey/releases/download/codey-v0.2.1/install-release.sh && bash install-codey.sh 0.2.1
 ```
 
 The Unix release script itself uses curl for the manifest and runtime archive; wget is an alternative for fetching the installer. No Git or npm is required to install a released bundle. To use the current shell:
@@ -77,10 +77,10 @@ codey acp --probe-bot-capabilities
 Use PowerShell with native x64 Node.js 22.19+:
 
 ```powershell
-Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.2.0/Install-Codey.ps1 -OutFile Install-Codey.ps1
+Invoke-WebRequest https://github.com/yaoshining/codey/releases/download/codey-v0.2.1/Install-Codey.ps1 -OutFile Install-Codey.ps1
 if ((Get-FileHash .\Install-Codey.ps1 -Algorithm SHA256 -ErrorAction Stop).Hash -eq '42e95725a0632bec2ff045bd3eac13b770e59f79783dc9c49fdfd0858bd7b920') {
     Unblock-File .\Install-Codey.ps1 -ErrorAction Stop
-    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-Codey.ps1 0.2.0
+    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-Codey.ps1 0.2.1
 } else {
     throw 'Release installer SHA256 mismatch.'
 }
@@ -88,7 +88,7 @@ codey --version
 codey --pi-version
 ```
 
-The command verifies the published 0.2.0 installer SHA-256 before unblocking that file only. `RemoteSigned` applies to the new PowerShell process, not the machine or user policy. If your device is managed by an organization, follow its Group Policy. For other releases, verify the corresponding installer digest.
+The command verifies the published 0.2.1 installer SHA-256 before unblocking that file only. `RemoteSigned` applies to the new PowerShell process, not the machine or user policy. If your device is managed by an organization, follow its Group Policy. For other releases, verify the corresponding installer digest.
 
 ### Upgrade, rollback and stable links
 
@@ -112,9 +112,9 @@ bash install-codey.sh "$VERSION"
 
 Codey versions and release notes are tracked in [CHANGELOG.md](CHANGELOG.md). A matching `codey-vMAJOR.MINOR.PATCH` tag from main triggers the native package matrix and publishes only after package and installation tests pass.
 
-### What's new in 0.2.0
+### What's new in 0.2.1
 
-Codey 0.2.0 adds a redesigned interactive terminal (`CODEY_TUI=0` restores the native appearance), `/exit`, bounded model-context-aware review batching, and opt-in [Huawei DevEco OAuth and native model streaming](docs/deveco-provider.md). The embedded Pi runtime remains 1.12.0. It retains independent Codey/Pi versions, published runtime archives, native macOS process cleanup, Y3 strict Bot ACP v3 permission modes, and the 128 KiB limit for pinned and expanded Bot Skills. See the [strict Bot ACP contracts](sandbox/macos/README.md) and [full changelog](CHANGELOG.md). Ordinary ACP and RPC remain compatible. macOS strict Bot isolation is not available on Windows or Linux, and Y3 must implement the matching protocol and skill limit to expose the new options.
+Codey 0.2.1 simplifies [Huawei DevEco OAuth and native model streaming](docs/deveco-provider.md): select Huawei DevEco from `/login`, authorize once, then choose any authenticated discovered model. If you used the 0.2.0 explicit profile and want default discovery, unset it and sign in again. Refresh the Codey provider in Y3 to list the cached models; a catalog probe remains offline. The previous 0.2.0 redesigned interactive terminal (`CODEY_TUI=0` restores the native appearance), `/exit`, and bounded model-context-aware review batching are retained. The embedded Pi runtime remains 1.12.0. It retains independent Codey/Pi versions, published runtime archives, native macOS process cleanup, Y3 strict Bot ACP v3 permission modes, and the 128 KiB limit for pinned and expanded Bot Skills. See the [strict Bot ACP contracts](sandbox/macos/README.md) and [full changelog](CHANGELOG.md). Ordinary ACP and RPC remain compatible. macOS strict Bot isolation is not available on Windows or Linux, and Y3 must implement the matching protocol and skill limit to expose the new options.
 
 ## Install a reviewed commit
 
