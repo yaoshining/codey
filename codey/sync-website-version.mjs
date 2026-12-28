@@ -67,14 +67,18 @@ function parseReleaseSections(content, latest) {
   if (fence || versions[0] !== latest || !versions.length) {
     throw new Error("Release tag has no matching latest changelog");
   }
+  const sections = new Map();
   for (let i = 0; i < starts.length; i++) {
-    if (!lines.slice(starts[i] + 1, starts[i + 1]).join("\n").trim()) {
-      throw new Error("Empty release changelog entry: " + versions[i]);
-    }
+    let begin = starts[i] + 1;
+    let end = starts[i + 1] ?? lines.length;
+    // Ignore blank separator lines, not significant indentation or hard breaks.
+    while (begin < end && !lines[begin].trim()) begin++;
+    while (end > begin && !lines[end - 1].trim()) end--;
+    if (begin === end) throw new Error("Empty release changelog entry: " + versions[i]);
+    sections.set(versions[i], lines.slice(begin, end).join("\n") + "\n");
   }
   const markdown = lines.slice(starts[0]).join("\n").trimEnd() + "\n";
-  const latestNotes = lines.slice(starts[0] + 1, starts[1]).join("\n").trim() + "\n";
-  return { markdown, versions, latestNotes };
+  return { markdown, versions, sections, latestNotes: sections.get(latest) };
 }
 
 export function releaseChangelog(content, latest) {
@@ -103,7 +107,9 @@ function validateManifest(value) {
   }
   if (value.changelog !== undefined) {
     const parsed = releaseChangelog(value.changelog?.markdown, value.version);
-    if (JSON.stringify(parsed.versions) !== JSON.stringify(value.changelog.versions) ||
+    const versions = value.changelog.versions;
+    if (!Array.isArray(versions) || versions.length !== parsed.versions.length ||
+        !parsed.versions.every((version, index) => version === versions[index]) ||
         parsed.sha256 !== value.changelog.sha256 || parsed.markdown !== value.changelog.markdown) {
       throw new Error("Website changelog integrity mismatch");
     }
@@ -143,11 +149,16 @@ export async function syncWebsite(sourceRequest, websiteRequest) {
     const previous = validateManifest(JSON.parse(decodeContent(file)));
     const order = compareVersions(manifest.version, previous.version);
     if (order < 0) throw new Error("Refusing to regress the website version");
-    if (previous.changelog && !previous.changelog.versions.every((version) => manifest.changelog.versions.includes(version))) {
-      throw new Error("Refusing to remove published changelog history");
-    }
-    if (order === 0 && previous.changelog && previous.changelog.sha256 !== manifest.changelog.sha256) {
-      throw new Error("Refusing to change notes for the existing immutable release");
+    if (previous.changelog) {
+      const old = parseReleaseSections(previous.changelog.markdown, previous.version).sections;
+      const next = parseReleaseSections(manifest.changelog.markdown, manifest.version).sections;
+      for (const [version, notes] of old) {
+        if (!next.has(version)) throw new Error("Refusing to remove published changelog history");
+        if (next.get(version) !== notes) throw new Error("Refusing to change notes for an immutable release: " + version);
+      }
+      if (order === 0 && previous.changelog.sha256 !== manifest.changelog.sha256) {
+        throw new Error("Refusing to change notes for the existing immutable release");
+      }
     }
     if (sameManifest(manifest, previous)) return { manifest, changed: false };
     if (typeof file.sha !== "string" || !/^[a-f0-9]{40}$/.test(file.sha)) throw new Error("Missing website blob SHA");

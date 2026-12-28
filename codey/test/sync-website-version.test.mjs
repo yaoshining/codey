@@ -108,6 +108,10 @@ test("refuses to erase historical versions or overwrite immutable release notes"
     path.includes("CHANGELOG.md") ? file("## 0.1.2\nOnly current.\n") : source("0.1.2")(path), site), /history/);
   await assert.rejects(syncWebsite(async (path) =>
     path.includes("CHANGELOG.md") ? file("## 0.1.1\nModified.\n## 0.1.0\nPrevious.\n") : source("0.1.1")(path), site), /immutable/);
+  // Retaining every old heading is not enough: published bodies are immutable
+  // even when the version increases.
+  await assert.rejects(syncWebsite(async (path) =>
+    path.includes("CHANGELOG.md") ? file("## 0.1.2\nA release.\n## 0.1.1\nRewritten.\n## 0.1.0\nA release.\n") : source("0.1.2")(path), site), /immutable release: 0.1.1/);
 });
 
 test("invalid existing changelog digest is rejected before write", async () => {
@@ -123,4 +127,15 @@ test("GitHub Release body and website changelog share the same section parser", 
   const notes = "## 0.1.1\nNew notes.\n```md\n## 99.0.0\n```\n## 0.1.0\nOld notes.\n";
   assert.equal(latestReleaseNotes(notes, "0.1.1"), "New notes.\n```md\n## 99.0.0\n```\n");
   assert.deepEqual(releaseChangelog(notes, "0.1.1").versions, ["0.1.1", "0.1.0"]);
+});
+
+
+test("incoming version list is validated by ordered elements, not JSON serialization", async () => {
+  for (const versions of [null, {"0":"0.1.1","1":"0.1.0"}, ["0.1.0","0.1.1"], ["0.1.1"]]) {
+    const site = async (_path, options) => {
+      assert.equal(options, undefined);
+      return file(JSON.stringify({...manifest("0.1.1"), changelog:{...manifest("0.1.1").changelog,versions}}));
+    };
+    await assert.rejects(syncWebsite(source("0.1.2"),site), /integrity/);
+  }
 });
