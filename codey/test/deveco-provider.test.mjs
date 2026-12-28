@@ -670,6 +670,44 @@ test("DevEco nested catalog and offline restore bound reasoning tiers to authori
 	assert.throws(() => normalizeDevecoRequest({ model: "authorized-model", stream: true, reasoning_effort: "high" }, fresh.getModels()[0]), /No common approved/);
 });
 
+test("real DevEco Pi streamSimple preserves off and approved max, while hiding unapproved extended tiers", async () => {
+	const approved = parseDevecoProfile(JSON.stringify({ ...config, catalogFormat: "deveco-model-config",
+		catalogEndpoint: "https://approved-models.huawei.com/modelConfig", models: [{ ...config.models[0], reasoning: true,
+			reasoningEfforts: ["none", "high", "max"] }] }));
+	const credential = { ...saved, devecoBinding: approved.binding };
+	const record = structuredClone(nestedCatalog);
+	record.body.inner_models[0].model_configs[0].reasoning_effort = JSON.stringify(["none", "high", "xhigh", "max"]);
+	const provider = createDevecoProvider(approved, async () => Response.json(record));
+	let stored;
+	const ctx = { credential, signal, allowNetwork: true, async publish({ persist, update }) { if (persist) stored = persist; update?.(); return true; } };
+	await provider.refreshModels(ctx);
+	const model = provider.getModels()[0];
+	assert.equal(model.thinkingLevelMap.high, "high");
+	assert.equal(model.thinkingLevelMap.max, "max");
+	assert.equal(model.thinkingLevelMap.xhigh, null);
+	assert.equal(model.thinkingLevelMap.medium, null);
+	const cold = createDevecoProvider(approved, async () => { throw new Error("unexpected network"); });
+	await cold.refreshModels({ ...ctx, allowNetwork: false, stored });
+	assert.deepEqual(cold.getModels()[0].thinkingLevelMap, model.thinkingLevelMap);
+	for (const reasoning of ["off", "max"]) {
+		let invoked = 0;
+		const result = await provider.streamSimple(model, normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: 1 }] }), {
+			apiKey: "synthetic-access", maxRetries: 0, reasoning,
+			fetch: async (input, init) => {
+				invoked++;
+				const body = await new Request(input, init).json();
+				assert.equal(body.chat_template_kwargs.enable_thinking, reasoning !== "off");
+				assert.equal(body.reasoning_effort, reasoning === "off" ? "none" : "max");
+				if (reasoning === "off") assert.deepEqual(body.thinking, { type: "disabled" });
+				return toSse('data: ' + JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1,
+					model: model.id, choices: [{ index: 0, delta: { role: "assistant", content: "answer" }, finish_reason: "stop" }] }) + "\n\ndata: [DONE]\n\n");
+			},
+		}).result();
+		assert.equal(invoked, 1);
+		assert.equal(result.stopReason, "stop", result.errorMessage);
+	}
+});
+
 test("real Pi SSE preserves separately reported DevEco reasoning and answer", async () => {
 	const approved = parseDevecoProfile(JSON.stringify({ ...config, catalogFormat: "deveco-model-config",
 		catalogEndpoint: "https://approved-models.huawei.com/modelConfig", models: [{ ...config.models[0], reasoning: true }] }));

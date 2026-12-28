@@ -515,9 +515,14 @@ function boundedModel(profile, record) {
 	const declared = Array.isArray(record.reasoningEfforts) ? knownEfforts(record.reasoningEfforts) : approved.reasoningEfforts ?? [];
 	const efforts = reasoning ? declared.filter(level => !approved.reasoningEfforts || approved.reasoningEfforts.includes(level)) : [];
 	const { reasoningEfforts: _approvedEfforts, ...metadata } = approved;
+	// Pi only exposes extended tiers through this map. Populate it exclusively
+	// from the approved/discovered intersection; null hides unavailable tiers.
+	const thinkingLevelMap = reasoning && hasEffortMetadata
+		? Object.fromEntries(EFFORT_ORDER.filter(level => level !== "none").map(level => [level, efforts.includes(level) ? level : null]))
+		: undefined;
 	return {
 		...metadata, contextWindow, maxTokens, input, reasoning,
-		...(reasoning && hasEffortMetadata ? { reasoningEfforts: efforts } : {}),
+		...(reasoning && hasEffortMetadata ? { reasoningEfforts: efforts, thinkingLevelMap } : {}),
 		provider: PROVIDER_ID, api: "openai-completions", baseUrl: profile.modelBaseUrl,
 	};
 }
@@ -554,10 +559,13 @@ export function normalizeDevecoRequest(body, model) {
 			const requested = raw === "off" ? "none" : raw;
 			const levels = knownEfforts(model.reasoningEfforts);
 			if (!EFFORT_ORDER.includes(requested)) throw new Error("Unsupported DevEco reasoning effort.");
-			if (requested === "none" && !levels.includes("none")) {
-				// Express off without promoting the request into nonzero thinking.
-				delete outgoing.reasoning_effort;
+			if (requested === "none") {
+				// Explicit off is authoritative even if the template or adapter defaults on.
+				const kwargs = outgoing.chat_template_kwargs;
+				outgoing.chat_template_kwargs = { ...(kwargs && typeof kwargs === "object" && !Array.isArray(kwargs) ? kwargs : {}), enable_thinking: false };
 				outgoing.thinking = { type: "disabled" };
+				if (levels.includes("none")) outgoing.reasoning_effort = "none";
+				else delete outgoing.reasoning_effort;
 			} else if (Array.isArray(model.reasoningEfforts) && !levels.length) {
 				throw new Error("No common approved DevEco reasoning effort is available.");
 			} else if (!levels.length || levels.includes(requested)) outgoing.reasoning_effort = requested;
@@ -585,12 +593,14 @@ export function normalizeDevecoRequest(body, model) {
 	return outgoing;
 }
 
-async function nativeRequestBody(input, init, model) {
+async function nativeRequestBody(input, init, model, explicitOff) {
 	let raw = init?.body;
 	if (raw === undefined && input instanceof Request) raw = await input.clone().text();
 	if (typeof raw !== "string") throw new Error("DevEco requires a JSON request body.");
 	let body;
 	try { body = JSON.parse(raw); } catch { throw new Error("Invalid DevEco JSON request body."); }
+	// streamSimple drops the explicit off selection before producing the body.
+	if (explicitOff && model.reasoning) body = { ...body, reasoning_effort: "off" };
 	return JSON.stringify(normalizeDevecoRequest(body, model));
 }
 
@@ -737,7 +747,8 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 					headers.set("session-id", sessionId);
 					headers.set("x-deveco-session", sessionId);
 				}
-				const body = await nativeRequestBody(input, init, model);
+				const explicitOff = options?.reasoning === "off" || options?.reasoningEffort === "off" || options?.reasoningEffort === "none";
+				const body = await nativeRequestBody(input, init, model, explicitOff);
 				headers.set("content-type", "application/json");
 				headers.delete("content-length");
 				const auth = headers.get("authorization");
