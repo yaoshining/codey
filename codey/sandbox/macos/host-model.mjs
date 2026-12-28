@@ -5,6 +5,7 @@ import { AuthStorage, FileAuthStorageBackend } from "../../../packages/coding-ag
 import { ModelRuntime } from "../../../packages/coding-agent/src/core/model-runtime.ts";
 import { InMemoryCodingAgentModelsStore } from "../../../packages/coding-agent/src/core/models-store.ts";
 import { providerFromProfile } from "../../extensions/provider-protocols.mjs";
+import { configuredDevecoProvider } from "../../extensions/deveco-provider.mjs";
 import { providerStore } from "../../extensions/provider-store.mjs";
 import { contains } from "./seatbelt.mjs";
 
@@ -87,6 +88,13 @@ export async function hostModel(home, workspace, hostDir) {
 	const warnings = [warning].filter(Boolean);
 	const managedProviders = new Map();
 	try {
+		const deveco = configuredDevecoProvider();
+		if (deveco) {
+			runtime.registerNativeProvider(deveco);
+			managedProviders.set(deveco.id, deveco.name);
+		}
+	} catch { warnings.push("Could not configure the authorized DevEco provider."); }
+	try {
 		const saved = providerStore(home, workspace)?.list();
 		if (saved) {
 			warnings.push(...saved.errors);
@@ -95,12 +103,12 @@ export async function hostModel(home, workspace, hostDir) {
 				runtime.registerNativeProvider(providerFromProfile(profile));
 				managedProviders.set(profile.id, profile.displayName);
 			}
-			if (managedProviders.size) {
-				// Registration starts background catalog refreshes of its own. Finish with an
-				// availability pass after the local catalog refresh, so startup sees the new providers.
-				await runtime.refresh({ allowNetwork: false });
-				await runtime.getAvailable();
-			}
+		}
+		if (managedProviders.size) {
+			// Registration starts background catalog refreshes of its own. Finish with an
+			// availability pass after the local catalog refresh, so startup sees the new providers.
+			await runtime.refresh({ allowNetwork: false });
+			await runtime.getAvailable();
 		}
 	} catch { warnings.push("Could not load the private Codey provider directory."); }
 	return { runtime, agentDir, settings, managedProviders, warning: warnings.join("\n") || undefined };

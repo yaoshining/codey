@@ -44,6 +44,9 @@ jobs:
       - name: Build
         run: npm run build:offline
 
+      - name: Test opt-in DevEco OAuth provider
+        run: node --import ./packages/coding-agent/src/experimental/source-resolver.ts --test codey/test/deveco-provider.test.mjs
+
       # Previews are published for main, release tags and PRs from branches of this repo only (see preview-packages.yml).
       - name: Pack preview packages
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository

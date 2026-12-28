@@ -2,6 +2,27 @@
 
 Codey has its own [Semantic Versioning](https://semver.org/) independently of the embedded Pi runtime. `codey --version` displays the Codey version; `codey --pi-version` displays the pinned Pi version. Releases use `codey-vMAJOR.MINOR.PATCH` tags. Increment PATCH for compatible fixes, MINOR for meaningful new capabilities (including incompatible changes while 0.x), and MAJOR for stable breaking changes. Update `codey/version.mjs` and this changelog together before tagging. Never overwrite a released tag or asset.
 
+## 0.2.0
+
+Codey adds an independently configurable native Huawei DevEco provider and a redesigned interactive terminal. The embedded Pi runtime remains 1.12.0.
+
+### Added
+
+- Opt-in Huawei DevEco native OAuth login, authenticated model discovery, streaming text and tool calls in Codey's own process. No ACP or separate proxy is needed. Configure an approved `CODEY_DEVECO_OAUTH_PROFILE` before `codey auth login deveco`; availability and account entitlement depend on the configured service. See [DevEco provider configuration](docs/deveco-provider.md).
+- A refreshed interactive terminal with welcome view, input, status bar, tool summary, task progress, `/tasks`, `/codey-model`, and `$` skill completion. Set `CODEY_TUI=0` to retain the native appearance. `/exit` is an alias for `/quit`.
+- Model-context-aware `/review`: reviews fit in one request where possible, or are split into bounded batches and summarized. The UI reports progress and incomplete reviews. Large reviews may make multiple billable requests; cross-batch findings are not guaranteed.
+
+### Fixed
+
+- Codey-branded OAuth callback pages, leaving standalone Pi branding intact; DevEco registration is available to early CLI authentication commands as well as normal terminal sessions.
+- Validate credential/profile binding locally before no-refresh authentication status or credential access; isolate distinct login instances, constrain callback size, and redact upstream HTTP/SSE errors without replaying a started response.
+- Preserve explicit disabled reasoning and only expose approved/discovered reasoning tiers; unavailable or empty intersections do not turn on thinking.
+- Preserve review hunk positions, short-terminal menu navigation, and image-conversion failure messages.
+
+### Release infrastructure
+
+- Publish five platform-specific CI-built archives with SHA-256 manifests; sync verified formal release metadata and immutable Changelog entries to the website after publication. Merge to main alone does not trigger a release.
+
 ## 0.1.1
 
 Synchronizes the embedded runtime to [Pi 1.12.0](https://github.com/earendil-works/pi/releases/tag/v1.12.0) (upstream commit `145f6b3`). The Codey version, settings, sessions and strict Bot protocols remain independent.

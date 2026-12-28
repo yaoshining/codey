@@ -6,7 +6,7 @@
  */
 
 import { createInterface } from "node:readline";
-import { type ImageContent, modelsAreEqual } from "@earendil-works/pi-ai";
+import { type ImageContent, modelsAreEqual, type Provider } from "@earendil-works/pi-ai";
 import { setCapabilityOverrides, takeProgramResumeToken } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { applyAgentDirArg } from "./cli/agent-dir-arg.ts";
@@ -128,13 +128,18 @@ function isPlainRuntimeMetadataCommand(parsed: Args): boolean {
 	return !parsed.print && parsed.mode === undefined && (parsed.help === true || parsed.listModels !== undefined);
 }
 
-async function runAuthLoginCommand(args: string[], commandName: string): Promise<number> {
+async function runAuthLoginCommand(
+	args: string[],
+	commandName: string,
+	providers: readonly Provider[],
+): Promise<number> {
 	const cwd = process.cwd();
 	const agentDir = getAgentDir();
 	const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 	applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
 	configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
 	const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false, signal: AbortSignal.timeout(15_000) });
+	for (const provider of providers) modelRuntime.registerNativeProvider(provider);
 
 	const controller = new AbortController();
 	const interrupt = () => controller.abort();
@@ -154,9 +159,14 @@ async function runAuthLoginCommand(args: string[], commandName: string): Promise
 	}
 }
 
-async function runAuthLogoutCommand(args: string[], commandName: string): Promise<number> {
+async function runAuthLogoutCommand(
+	args: string[],
+	commandName: string,
+	providers: readonly Provider[],
+): Promise<number> {
 	const signal = AbortSignal.timeout(15_000);
 	const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false, signal });
+	for (const provider of providers) modelRuntime.registerNativeProvider(provider);
 	return runAuthLogout(args, {
 		commandName,
 		modelRuntime,
@@ -165,24 +175,40 @@ async function runAuthLogoutCommand(args: string[], commandName: string): Promis
 	});
 }
 
-async function runAuthCommand(args: string[], commandName = APP_NAME): Promise<boolean> {
+async function runAuthCommand(
+	args: string[],
+	commandName = APP_NAME,
+	authProviders?: () => readonly Provider[],
+): Promise<boolean> {
 	if (isAuthCommandHelp(args)) {
 		printAuthCommandHelp(commandName === APP_NAME ? undefined : commandName);
 		return true;
 	}
 	if (args[0] === "auth" && args[1] === "login") {
 		// main() already applied --offline.
-		process.exitCode = await runAuthLoginCommand(
-			args.slice(2).filter((arg) => arg !== "--offline"),
-			commandName,
-		);
+		try {
+			process.exitCode = await runAuthLoginCommand(
+				args.slice(2).filter((arg) => arg !== "--offline"),
+				commandName,
+				authProviders?.() ?? [],
+			);
+		} catch {
+			console.error(chalk.red("Error: Failed to configure authentication provider."));
+			process.exitCode = 1;
+		}
 		return true;
 	}
 	if (args[0] === "auth" && args[1] === "logout") {
-		process.exitCode = await runAuthLogoutCommand(
-			args.slice(2).filter((arg) => arg !== "--offline"),
-			commandName,
-		);
+		try {
+			process.exitCode = await runAuthLogoutCommand(
+				args.slice(2).filter((arg) => arg !== "--offline"),
+				commandName,
+				authProviders?.() ?? [],
+			);
+		} catch {
+			console.error(chalk.red("Error: Failed to configure authentication provider."));
+			process.exitCode = 1;
+		}
 		return true;
 	}
 
@@ -212,6 +238,7 @@ async function runAuthCommand(args: string[], commandName = APP_NAME): Promise<b
 		if (command.kind !== "check") {
 			const signal = AbortSignal.timeout(15_000);
 			const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false, signal });
+			for (const provider of authProviders?.() ?? []) modelRuntime.registerNativeProvider(provider);
 			const credential = await resolveCredentialForPrint(
 				parsed,
 				modelRuntime,
@@ -229,8 +256,22 @@ async function runAuthCommand(args: string[], commandName = APP_NAME): Promise<b
 		try {
 			const credentials = command.noRefresh ? new ReadOnlyAuthStorage() : AuthStorage.create();
 			const modelRuntime = await createAuthCheckModelRuntime(credentials);
+			const providers = authProviders?.() ?? [];
+			for (const provider of providers) modelRuntime.registerNativeProvider(provider);
 			result = await checkProviderAuth(parsed, modelRuntime, { refresh: !command.noRefresh });
-			if (command.credentials && result.status === "ready") {
+			if (command.noRefresh && result.status === "ready") {
+				// Host-native OAuth providers can validate a stored credential locally
+				// without refreshing it (e.g. binding it to the configured gateway).
+				const nativeOAuth = providers.find((provider) => provider.id === result.provider)?.auth.oauth;
+				if (nativeOAuth) {
+					const stored = await credentials.read(result.provider);
+					if (stored?.type !== "oauth") throw new Error("Invalid native OAuth state");
+					await nativeOAuth.toAuth(stored);
+					// Return only this exact locally validated snapshot when explicitly requested.
+					if (command.credentials) credential = stored.access;
+				}
+			}
+			if (command.credentials && result.status === "ready" && !credential) {
 				credential = await getProviderCredential(result.provider, modelRuntime, credentials, {
 					refresh: !command.noRefresh,
 				});
@@ -610,6 +651,8 @@ function resolveCliPaths(cwd: string, paths: string[] | undefined): string[] | u
 export interface MainOptions {
 	branding?: InteractiveModeOptions["branding"];
 	extensionFactories?: InlineExtension[];
+	/** Explicit host-owned native providers for pre-extension authentication commands. */
+	authProviders?: () => readonly Provider[];
 }
 
 export async function main(cliArgs: string[], options?: MainOptions) {
@@ -639,7 +682,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		process.env.PI_SKIP_VERSION_CHECK = "1";
 	}
 
-	if (await runAuthCommand(args, commandName)) {
+	if (await runAuthCommand(args, commandName, options?.authProviders)) {
 		return;
 	}
 

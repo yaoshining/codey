@@ -1,4 +1,5 @@
 // Add Codey's extension to Pi's source entry without changing Pi's launcher.
+import { setOAuthPageBrand } from "../packages/ai/src/utils/oauth-page.ts";
 import { setupCli } from "../packages/coding-agent/src/cli/setup.ts";
 import { enableCodeyProjectConfig, VERSION } from "../packages/coding-agent/src/config.ts";
 import { main } from "../packages/coding-agent/src/main.ts";
@@ -8,6 +9,7 @@ import codexSpeed, { codexSpeedCatalog } from "./extensions/codex-speed.mjs";
 import { codeyMcp } from "./extensions/mcp-ca.mjs";
 import plan from "./extensions/plan.mjs";
 import customProviders from "./extensions/provider-ui.mjs";
+import devecoProvider, { configuredDevecoProvider } from "./extensions/deveco-provider.mjs";
 import review from "./extensions/review.mjs";
 import taskList from "./extensions/task-list.mjs";
 import toolSearchStatus from "./extensions/tool-search-status.mjs";
@@ -16,6 +18,7 @@ import worktree from "./extensions/worktree.mjs";
 import { runWorktree } from "./worktree.mjs";
 
 enableCodeyProjectConfig();
+setOAuthPageBrand("codey");
 const args = process.argv.slice(2);
 // Y3 also supplies an inert RPC launch for older Codey versions that do not recognize the probe.
 const passiveRpcProbe = ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "--no-mcp", "--no-approve", "--offline"];
@@ -73,6 +76,14 @@ async function launch(args, projectTrustFactory) {
 	setupCli();
 	await main(args, {
 		branding,
+		authProviders: () => {
+			if (!args.some((arg) => {
+				const ref = arg.replace(/^--(?:provider|model)=/, "").split("/", 1)[0].trim().toLowerCase();
+				return ref === "deveco" || ref === "huawei deveco";
+			})) return [];
+			const provider = configuredDevecoProvider();
+			return provider ? [provider] : [];
+		},
 		extensionFactories: [
 			{ name: "codey-exit", factory: exitAlias, hidden: true },
 			...(projectTrustFactory ? [{ name: "codey-worktree-trust", factory: projectTrustFactory, hidden: true }] : []),
@@ -81,6 +92,7 @@ async function launch(args, projectTrustFactory) {
 			{ name: "codey-plan", factory: plan, builtin: true },
 			{ name: "mcp", factory: codeyMcp, builtin: true, replaceable: true },
 			{ name: "codey-provider", factory: customProviders, builtin: true, replaceable: true },
+			{ name: "codey-deveco-provider", factory: devecoProvider, builtin: true },
 			{ name: "codey-review", factory: review, builtin: true, replaceable: true },
 			{ name: "codey-task-list", factory: taskList, builtin: true },
 			{ name: "codey-tool-search-status", factory: toolSearchStatus, builtin: true },
