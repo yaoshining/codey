@@ -4,16 +4,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const [providerDir, codey, ...requiredProviders] = process.argv.slice(2);
 assert.ok(providerDir && codey, "Expected the Y3 provider-pi directory and Codey executable.");
 const root = resolve(providerDir);
-const require = createRequire(join(root, "package.json"));
-const Schema = await import(pathToFileURL(require.resolve("effect/Schema")).href);
-const { PositiveInt } = await import(pathToFileURL(require.resolve("@t3tools/contracts")).href);
+// Use Bun ESM resolution: Y3 workspace contracts expose import-only exports.
+const Schema = await import(pathToFileURL(Bun.resolveSync("effect/Schema", root)).href);
+const { PositiveInt } = await import(pathToFileURL(Bun.resolveSync("@t3tools/contracts", root)).href);
 assert.ok(PositiveInt, "Y3's PositiveInt contract is missing.");
 const source = readFileSync(join(root, "src/server/status.ts"), "utf8");
 const begin = source.indexOf("const catalogText =");
