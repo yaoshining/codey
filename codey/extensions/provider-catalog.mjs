@@ -60,7 +60,9 @@ async function devecoCatalog(home, agent) {
 		if (!current || current.type !== credential.type || current.devecoLoginId !== credential.devecoLoginId ||
 			current.devecoBinding !== credential.devecoBinding || current.refresh !== credential.refresh ||
 			current.devecoIsRealName !== credential.devecoIsRealName || current.devecoCountryCode !== credential.devecoCountryCode) return [];
-		return models.map(model => modelMetadata(model, "Huawei DevEco"));
+		// Y3 v1 providerLabel is an identifier-style display label (no spaces).
+		// The native provider and ACP may still use the full Huawei DevEco name.
+		return models.map(model => modelMetadata(model, "DevEco"));
 	} catch { return []; }
 }
 

@@ -1225,7 +1225,10 @@ test("Y3 ordinary RPC union sees native cached DevEco through the actual version
 	const rawProbe=run(["--custom-provider-catalog",...passive]); assert.equal(rawProbe.stderr,"");
 	const catalog=JSON.parse(rawProbe.stdout);
 	assert.equal(catalog.version,1);
-	assert.deepEqual(catalog.models.map(m=>[m.provider,m.providerLabel,m.id]),[["litellm","LiteLLM","openai/synthetic-litellm"],["deveco","Huawei DevEco","synthetic-y3-default"]]);
+	// The actual Y3 v1 Schema decoder rejects the entire inventory if any
+	// providerLabel contains spaces (provider-pi/src/server/status.ts).
+	assert.ok(catalog.models.every(m=>/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(m.providerLabel)));
+	assert.deepEqual(catalog.models.map(m=>[m.provider,m.providerLabel,m.id]),[["litellm","LiteLLM","openai/synthetic-litellm"],["deveco","DevEco","synthetic-y3-default"]]);
 	assert.deepEqual(Object.keys(catalog.models[1]).sort(),["provider","providerLabel","api","id","name","reasoning","thinkingLevelMap","contextWindow","maxTokens"].sort());
 	assert.doesNotMatch(rawProbe.stdout,/untrusted\.invalid|private\.invalid|devecoBinding|devecoLoginId/);
 	const ordinary=run(passive,JSON.stringify({id:"models",type:"get_available_models"})+"\n");

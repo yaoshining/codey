@@ -6,7 +6,7 @@ Codey has its own [Semantic Versioning](https://semver.org/) independently of th
 
 ### Fixed
 
-- Include the native Huawei DevEco login-bound model cache in the existing offline `--custom-provider-catalog` v1 inventory used by Y3's ordinary Codey RPC discovery. The no-extensions RPC probe remains unchanged; Y3 can merge the cached DevEco models with its regular inventory after the user signs in through Codey. Discovery does not execute extensions, open a session, refresh credentials, query the gateway, or expose tokens. A renewable but expired access token does not hide previously discovered models; logout, login/profile mismatch, an invalid cache or an expired refresh JWT hides the entry until the user signs in or refreshes in normal Codey.
+- Include the native Huawei DevEco login-bound model cache in the existing offline `--custom-provider-catalog` v1 inventory used by Y3's ordinary Codey RPC discovery. The no-extensions RPC probe remains unchanged; Y3 can merge the cached DevEco models with its regular inventory after the user signs in through Codey. The v1 provider display label is `DevEco` (identifier-safe); the full Huawei DevEco label remains available in Codey and ACP. This preserves Y3's strict catalog decoder and prevents a single invalid label from hiding other custom providers. Discovery does not execute extensions, open a session, refresh credentials, query the gateway, or expose tokens. A renewable but expired access token does not hide previously discovered models; logout, login/profile mismatch, an invalid cache or an expired refresh JWT hides the entry until the user signs in or refreshes in normal Codey.
 
 ## 0.2.1
 
