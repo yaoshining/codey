@@ -14,7 +14,8 @@ no ACP, no sidecar proxy, no imported DevEco Code credentials.
 2. Sign in to your China-region Huawei account in the browser.
 3. Codey requests the authorized model catalog from the fixed Huawei gateway.
    Use `/model` (or `codey --list-models deveco`) to select an available model.
-   For Y3, refresh the Codey provider after normal Codey login. The passive
+   For Y3 ordinary RPC discovery, use Codey 0.2.2 or newer and refresh the
+   Codey provider after normal Codey login. The passive
    Codey ACP discovery reads the cached `deveco/<model-id>` entries; ordinary
    Y3 RPC discovery merges the offline `--custom-provider-catalog` v1 inventory.
    Neither probe initiates Huawei OAuth or a catalog network request. If no models appear,
