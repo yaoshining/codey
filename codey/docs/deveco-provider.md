@@ -15,8 +15,9 @@ no ACP, no sidecar proxy, no imported DevEco Code credentials.
 3. Codey requests the authorized model catalog from the fixed Huawei gateway.
    Use `/model` (or `codey --list-models deveco`) to select an available model.
    For Y3, refresh the Codey provider after normal Codey login. The passive
-   Codey ACP discovery reads the cached `deveco/<model-id>` entries; it does
-   not initiate Huawei OAuth or a catalog network request. If no models appear,
+   Codey ACP discovery reads the cached `deveco/<model-id>` entries; ordinary
+   Y3 RPC discovery merges the offline `--custom-provider-catalog` v1 inventory.
+   Neither probe initiates Huawei OAuth or a catalog network request. If no models appear,
    renew login or refresh the catalog in ordinary Codey and re-probe.
 
 No environment variable, separately deployed proxy or ACP process is needed.
@@ -25,6 +26,8 @@ context and output limits are listed. Unadvertised reasoning levels are not
 invented. Unknown pricing is shown as `pricing unknown`; the numeric zero
 accounting sentinel is not a price or a claim of free usage. Token usage can be
 shown, but the actual charges/credits depend on Huawei's service and account.
+
+If an older custom gateway was saved with the ID `deveco`, native Huawei DevEco now reserves that ID. Codey retains the old private profile and warns at startup and in the provider manager. To use the custom gateway again, in ordinary Codey use `/provider` → **Add provider**, choose a different unused provider name, and enter the original gateway settings and credentials. Codey never automatically renames or deletes the old profile, changes the native Huawei login, or rewrites historical sessions.
 
 ## Optional advanced profile
 

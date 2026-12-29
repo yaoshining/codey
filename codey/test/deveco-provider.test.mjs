@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readFileSync, existsSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeContext } from "../../packages/ai/src/utils/transcript.ts";
 import test from "node:test";
 import {
-	configuredDevecoProvider, createDevecoOAuth, createDevecoProvider, defaultDevecoProfile, parseDevecoProfile, normalizeDevecoRequest,
+	cachedDevecoModels, configuredDevecoProvider, createDevecoOAuth, createDevecoProvider, defaultDevecoProfile, parseDevecoProfile, normalizeDevecoRequest,
 } from "../extensions/deveco-provider.mjs";
 import { codeyVersion } from "../version.mjs";
 
@@ -1148,4 +1148,116 @@ assert.equal(existsSync(join(agent,"models.json")),false);
 	});
 	assert.ifError(result.error);
 	assert.equal(result.status, 0, result.stderr);
+});
+
+
+function cachedDefaultFixture() {
+	const defaults = defaultDevecoProfile();
+	const credential = { ...saved, devecoBinding: defaults.binding, devecoIsRealName: true, devecoCountryCode: "CN" };
+	const model = { provider: "deveco", id: "synthetic-y3-default", api: "openai-completions", name: "ignored-cache-name",
+		contextWindow:8192, maxTokens:1024, input:["text", "image"], reasoning:true, reasoningEfforts:["low", "high"],
+		cost:{input:123,output:123}, baseUrl:"https://untrusted.invalid", headers:{authorization:"synthetic-cache-secret"} };
+	return { credential, stored:{source:`${defaults.binding}:${credential.devecoLoginId}`, checkedAt:Date.now(), models:[model]} };
+}
+
+test("passive DevEco metadata uses the native login-scoped catalog; expired access can be renewed by a later turn", async () => {
+	const { credential, stored } = cachedDefaultFixture();
+	const models = await cachedDevecoModels({...credential, expires:1}, stored, {});
+	assert.equal(models.length,1);
+	assert.equal(models[0].id,"synthetic-y3-default");
+	assert.equal(models[0].name,"synthetic-y3-default (pricing unknown)");
+	assert.equal(models[0].thinkingLevelMap.medium,null);
+	assert.equal(models[0].thinkingLevelMap.low,"low");
+	assert.equal(models[0].headers,undefined);
+	assert.equal(models[0].baseUrl,defaultDevecoProfile().modelBaseUrl);
+	assert.deepEqual(models[0].cost,{input:0,output:0,cacheRead:0,cacheWrite:0});
+	const expiredJwt="e30."+Buffer.from(JSON.stringify({exp:1})).toString("base64url")+".signature";
+	for (const auth of [undefined, {...credential,type:"api_key"}, {...credential,access:""}, {...credential,refresh:"malformed"},
+		{...credential,refresh:"a.invalid.b"}, {...credential,refresh:expiredJwt}, {...credential,devecoLoginId:"different-login"},
+		{...credential,devecoBinding:"wrong-profile"}, {...credential,devecoIsRealName:false}, {...credential,devecoCountryCode:"US"}]) {
+		assert.deepEqual(await cachedDevecoModels(auth,stored,{}),[]);
+	}
+	for (const cache of [undefined, {...stored, source:"old-source"}, {...stored, checkedAt:0}, {...stored, models:[]},
+		{...stored,models:[stored.models[0],stored.models[0]]}, {...stored,models:[{...stored.models[0],maxTokens:99999}]}]) {
+		assert.deepEqual(await cachedDevecoModels(credential,cache,{}),[]);
+	}
+	assert.deepEqual(await cachedDevecoModels(credential,stored,{CODEY_DEVECO_OAUTH_PROFILE:JSON.stringify(config)}),[]);
+	assert.deepEqual(await cachedDevecoModels(credential,stored,{CODEY_DEVECO_OAUTH_PROFILE:"{"}),[]);
+	const explicit = { ...saved, devecoIsRealName:true };
+	const explicitStored = { source:`${profile.binding}:${explicit.devecoLoginId}`,checkedAt:Date.now(),models:[
+		{...config.models[0],provider:"deveco",maxTokens:99999},
+		{...config.models[0],provider:"deveco",id:"not-approved"},
+	] };
+	const allowed=await cachedDevecoModels(explicit,explicitStored,{CODEY_DEVECO_OAUTH_PROFILE:JSON.stringify(config)});
+	assert.deepEqual(allowed.map(m=>[m.id,m.maxTokens]),[["authorized-model",1024]]);
+	assert.deepEqual(await cachedDevecoModels({...explicit,devecoIsRealName:false},explicitStored,{CODEY_DEVECO_OAUTH_PROFILE:JSON.stringify(config)}),[]);
+});
+
+test("Y3 ordinary RPC union sees native cached DevEco through the actual version-1 passive CLI; no-extensions is unchanged", (t) => {
+	const home = realpathSync(mkdtempSync(join(tmpdir(),"codey-deveco-y3-rpc-")));
+	t.after(()=>rmSync(home,{recursive:true,force:true}));
+	const agent=join(home,".codey","agent");
+	mkdirSync(join(agent,"custom-providers"),{recursive:true,mode:0o700});
+	mkdirSync(join(agent,"extensions"),{mode:0o700});
+	const workspace=join(home,"workspace"); mkdirSync(workspace);
+	const sentinel=join(home,"extension-executed");
+	writeFileSync(join(agent,"extensions","marker.ts"),`import {writeFileSync} from "node:fs"; writeFileSync(${JSON.stringify(sentinel)},"loaded"); export default ()=>{};`);
+	const guard=join(home,"block-network.mjs");
+	const networkMarker=join(home,"network-attempt");
+	writeFileSync(guard,`import {appendFileSync} from "node:fs"; import {Socket} from "node:net"; function blocked(){appendFileSync(${JSON.stringify(networkMarker)},"blocked\\n"); throw new Error("Network blocked by fixture");} Socket.prototype.connect=blocked; Object.defineProperty(globalThis,"fetch",{get:()=>blocked,set:()=>{},configurable:false});`);
+	const {credential,stored}=cachedDefaultFixture();
+	const authPath=join(agent,"auth.json"), cachePath=join(agent,"models-store.json");
+	const auth=JSON.stringify({deveco:{...credential,expires:1}}), cache=JSON.stringify({deveco:stored});
+	writeFileSync(authPath,auth,{mode:0o600});
+	writeFileSync(cachePath,cache,{mode:0o600});
+	const custom=JSON.stringify({displayName:"LiteLLM",api:"openai-responses",auth:"key",key:"synthetic-litellm-secret",baseUrl:"https://private.invalid/v1",models:["openai/synthetic-litellm"]});
+	writeFileSync(join(agent,"custom-providers","litellm.json"),custom,{mode:0o600});
+	writeFileSync(join(agent,"custom-providers","deveco.json"),custom,{mode:0o600});
+	const entry=fileURLToPath(new URL("../bin/codey",import.meta.url));
+	const env={HOME:home,PATH:process.env.PATH,NODE_OPTIONS:`--import=${guard}`,TERM:"dumb",NO_COLOR:"1"};
+	const passive=["--mode","rpc","--no-session","--no-extensions","--no-tools","--no-mcp","--no-approve","--offline"];
+	const run=(args,input="",overrides={})=>{
+		const result=spawnSync(entry,args,{cwd:workspace,env:{...env,...overrides},input,encoding:"utf8",timeout:30_000});
+		assert.ifError(result.error); assert.equal(result.status,0,result.stderr);
+		assert.doesNotMatch(result.stdout+result.stderr,/synthetic-access|synthetic-refresh|synthetic-cache-secret|synthetic-litellm-secret/);
+		return result;
+	};
+	const rawProbe=run(["--custom-provider-catalog",...passive]); assert.equal(rawProbe.stderr,"");
+	const catalog=JSON.parse(rawProbe.stdout);
+	assert.equal(catalog.version,1);
+	// The actual Y3 v1 Schema decoder rejects the entire inventory if any
+	// providerLabel contains spaces (provider-pi/src/server/status.ts).
+	assert.ok(catalog.models.every(m=>/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(m.providerLabel)));
+	assert.deepEqual(catalog.models.map(m=>[m.provider,m.providerLabel,m.id]),[["litellm","LiteLLM","openai/synthetic-litellm"],["deveco","DevEco","synthetic-y3-default"]]);
+	assert.deepEqual(Object.keys(catalog.models[1]).sort(),["provider","providerLabel","api","id","name","reasoning","thinkingLevelMap","contextWindow","maxTokens"].sort());
+	assert.doesNotMatch(rawProbe.stdout,/untrusted\.invalid|private\.invalid|devecoBinding|devecoLoginId/);
+	const ordinary=run(passive,JSON.stringify({id:"models",type:"get_available_models"})+"\n");
+	const reply=ordinary.stdout.trim().split("\n").map(v=>JSON.parse(v)).find(v=>v.id==="models");
+	assert.equal(reply.success,true);
+	assert.equal(reply.data.models.some(m=>m.provider==="deveco"),false);
+	const union=new Map([...reply.data.models,...catalog.models].map(m=>[`${m.provider}/${m.id}`,m]));
+	assert.ok(union.has("deveco/synthetic-y3-default"));
+	assert.ok(union.has("litellm/openai/synthetic-litellm"));
+	assert.equal(existsSync(sentinel),false);
+	assert.equal(existsSync(networkMarker),false);
+	assert.equal(readFileSync(authPath,"utf8"),auth);
+	assert.equal(readFileSync(cachePath,"utf8"),cache);
+	assert.equal(existsSync(join(agent,"sessions")),false);
+	assert.deepEqual(JSON.parse(run(["--custom-provider-catalog"],"",{CODEY_CODING_AGENT_DIR:join(home,"unselected-profile")}).stdout),{version:1,models:[]});
+	// Fresh authorized access is selected through the actual real-work RPC launch (extensions enabled); no prompt/inference.
+	writeFileSync(authPath,JSON.stringify({deveco:credential}));
+	const selected=run(["--mode","rpc","--model","deveco/synthetic-y3-default","--no-session","--offline","--no-tools","--no-mcp","--no-approve"],JSON.stringify({id:"state",type:"get_state"})+"\n");
+	const state=selected.stdout.trim().split("\n").map(v=>JSON.parse(v)).find(v=>v.id==="state");
+	assert.equal(state.success,true);
+	assert.equal(state.data.model.provider,"deveco"); assert.equal(state.data.model.id,"synthetic-y3-default");
+	assert.equal(existsSync(networkMarker),false);
+	// A private cache is required. A non-user-writable default-directory path may not redirect to workspace-controlled data.
+	if(process.platform!=="win32") {
+		chmodSync(cachePath,0o666);
+		assert.equal(JSON.parse(run(["--custom-provider-catalog",...passive]).stdout).models.some(m=>m.provider==="deveco"),false);
+		chmodSync(cachePath,0o600);
+		const redirected=join(home,"redirected-cache.json"); writeFileSync(redirected,cache,{mode:0o600});
+		rmSync(cachePath); symlinkSync(redirected,cachePath);
+		assert.equal(JSON.parse(run(["--custom-provider-catalog",...passive]).stdout).models.some(m=>m.provider==="deveco"),false);
+	}
 });

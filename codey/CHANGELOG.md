@@ -2,6 +2,14 @@
 
 Codey has its own [Semantic Versioning](https://semver.org/) independently of the embedded Pi runtime. `codey --version` displays the Codey version; `codey --pi-version` displays the pinned Pi version. Releases use `codey-vMAJOR.MINOR.PATCH` tags. Increment PATCH for compatible fixes, MINOR for meaningful new capabilities (including incompatible changes while 0.x), and MAJOR for stable breaking changes. Update `codey/version.mjs` and this changelog together before tagging. Never overwrite a released tag or asset.
 
+## Unreleased
+
+Development preview designation: `0.2.2-dev.1`; the latest formal release remains 0.2.1. Preview archives are pinned to their exact source commit, and the versioned release notes remain unchanged until formal publication.
+
+### Fixed
+
+- Include the native Huawei DevEco login-bound model cache in the existing offline `--custom-provider-catalog` v1 inventory used by Y3's ordinary Codey RPC discovery. The no-extensions RPC probe remains unchanged; Y3 can merge the cached DevEco models with its regular inventory after the user signs in through Codey. The v1 provider display label is `DevEco` (identifier-safe); the full Huawei DevEco label remains available in Codey and ACP. This preserves Y3's strict catalog decoder and prevents a single invalid label from hiding other custom providers. Discovery does not execute extensions, open a session, refresh credentials, query the gateway, or expose tokens. A conflicting legacy custom `deveco` profile remains private and intact; Codey warns about the reserved native ID and directs the user to add the custom gateway under another unused ID through `/provider`. A renewable but expired access token does not hide previously discovered models; logout, login/profile mismatch, an invalid cache or an expired refresh JWT hides the entry until the user signs in or refreshes in normal Codey.
+
 ## 0.2.1
 
 Simplifies the existing native Huawei DevEco integration; the embedded Pi runtime remains 1.12.0.

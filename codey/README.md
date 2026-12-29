@@ -266,11 +266,12 @@ The selected model receives the patch as data, without conversation history, too
 ## Offline custom-provider discovery
 
 Desktop integrations can run `codey --custom-provider-catalog` to read the
-saved `/provider` model inventory as JSON. Version 1 returns
+saved `/provider` model inventory and the authenticated Huawei DevEco cache as JSON. Version 1 returns
 `{ "version": 1, "models": [...] }` with provider/model identity, provider
 display label, protocol, reasoning settings, and context/output limits. It
 does not return credentials or endpoint URLs, start a session, run
 extensions, or contact the provider. It reads the default Codey agent
 directory only; an explicit non-default directory yields an empty catalog.
+For DevEco, complete `/login` in ordinary Codey first, then refresh the Codey provider in the desktop app. Only a cache bound to the same current login and approved gateway is included; a passive probe does not renew tokens.
 This is separate from the normal RPC inventory and does not change the
 meaning of `--no-extensions`.
