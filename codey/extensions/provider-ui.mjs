@@ -250,6 +250,8 @@ async function draft(ui, identity, previous, action) {
 	return profile;
 }
 
+const legacyDevEcoWarning = 'The saved custom provider "deveco" conflicts with native Huawei DevEco. Its profile is unchanged. To use the custom gateway again, add it under a new unused provider name with /provider.';
+
 export default function customProviders(pi) {
 	const builtins = customProviderBuiltinIds();
 	const registered = new Map();
@@ -267,7 +269,9 @@ export default function customProviders(pi) {
 	}
 	const errors = [];
 	try {
-		const saved = hostStore(process.cwd())?.list();
+		const store = hostStore(process.cwd());
+		if (store?.has("deveco")) errors.push(legacyDevEcoWarning);
+		const saved = store?.list();
 		for (const { profile } of saved?.entries ?? []) {
 			if (builtins.has(profile.id)) continue;
 			register(profile);
@@ -288,6 +292,7 @@ export default function customProviders(pi) {
 			try {
 				const store = hostStore(ctx.cwd);
 				if (!store) throw new Error("The wizard needs the default ~/.codey/agent outside the workspace.");
+				if (store.has("deveco")) ui.notify(legacyDevEcoWarning, "warning");
 				const existing = store.list().entries.filter(({ profile }) => !builtins.has(profile.id));
 				const actions = ["Add provider", ...(existing.length ? ["Edit provider or models", "Replace API key", "Rename display name", "Delete provider", "Configure model reasoning", "Configure model limits"] : [])];
 				const action = await selectAction(ctx, "Custom providers", actions, {

@@ -27,6 +27,8 @@ invented. Unknown pricing is shown as `pricing unknown`; the numeric zero
 accounting sentinel is not a price or a claim of free usage. Token usage can be
 shown, but the actual charges/credits depend on Huawei's service and account.
 
+If an older custom gateway was saved with the ID `deveco`, native Huawei DevEco now reserves that ID. Codey retains the old private profile and warns at startup and in the provider manager. To use the custom gateway again, in ordinary Codey use `/provider` → **Add provider**, choose a different unused provider name, and enter the original gateway settings and credentials. Codey never automatically renames or deletes the old profile, changes the native Huawei login, or rewrites historical sessions.
+
 ## Optional advanced profile
 
 For operators who require a narrower allowlist, explicit price estimates or a
