@@ -1027,6 +1027,33 @@ export function createDevecoProvider(profile, request = globalThis.fetch, stream
 	};
 }
 
+// Metadata-only desktop discovery uses the same profile, credential and cache
+// restoration rules as the native runtime, without opening an auth/session store
+// or resolving/renewing access tokens. A stale access token can be renewed by a
+// later real turn; an explicitly expired login JWT cannot.
+export async function cachedDevecoModels(credential, stored, env = process.env) {
+	if (!credential || !stored || !Number.isFinite(stored.checkedAt) || stored.checkedAt <= 0) return [];
+	try {
+		const profile = parseDevecoProfile(env.CODEY_DEVECO_OAUTH_PROFILE) ?? defaultDevecoProfile();
+		assertCredential(profile, credential);
+		if (credential.devecoCountryCode !== undefined && credential.devecoCountryCode !== "CN") return [];
+		const jwt = credential.refresh.split(".");
+		if (jwt.length !== 3 || !jwt.every(Boolean)) return [];
+		// Decode local JWT claims only to recognize an expired login. This is
+		// not signature validation; the trust source is the private OAuth cache.
+		const claims = JSON.parse(Buffer.from(jwt[1], "base64url").toString("utf8"));
+		if (!claims || typeof claims !== "object" || Array.isArray(claims)) return [];
+		const exp = claims.exp;
+		if (exp !== undefined && (!Number.isFinite(exp) || exp <= 0 || Date.now() >= exp * 1000)) return [];
+		const provider = createDevecoProvider(profile, () => { throw new Error("Network unavailable in passive DevEco discovery."); });
+		await provider.auth.oauth.toAuth(credential);
+		await provider.refreshModels({ credential, stored, allowNetwork: false, signal: new AbortController().signal,
+			async publish({ update }) { update?.(); return true; },
+		});
+		return provider.filterModels(provider.getModels(), credential);
+	} catch { return []; }
+}
+
 export function configuredDevecoProvider(env = process.env) {
 	const profile = parseDevecoProfile(env.CODEY_DEVECO_OAUTH_PROFILE) ?? defaultDevecoProfile();
 	return createDevecoProvider(profile);

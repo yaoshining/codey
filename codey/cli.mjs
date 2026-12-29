@@ -34,7 +34,7 @@ if (args.length === 1 && args[0] === "--pi-version") {
 	if (args.length === 1 || (args.length === passiveRpcProbe.length + 1 &&
 		passiveRpcProbe.every((arg, index) => arg === args[index + 1]))) {
 		const { customProviderCatalog } = await import("./extensions/provider-catalog.mjs");
-		console.log(JSON.stringify(customProviderCatalog()));
+		console.log(JSON.stringify(await customProviderCatalog()));
 	} else {
 		console.error("Usage: codey --custom-provider-catalog");
 		process.exitCode = 2;
