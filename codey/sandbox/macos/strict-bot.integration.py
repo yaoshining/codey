@@ -134,6 +134,7 @@ def run(binary):
         v1 = json.loads(probe.stdout)
         v1.pop("strictWritable", None)
         v1.pop("strictPermissions", None)
+        v1.pop("strictHostAccess", None)
         assert v1 == {
             "protocolVersion": 1, "platform": sys.platform, "mcpIsolation": "gateway_only",
             "skillsIsolation": "allowlist_only", "readOnlySandbox": "supported" if supported else "unavailable",

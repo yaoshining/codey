@@ -95,7 +95,7 @@ Local ACP 项目聊天也支持 `/review`、`/review <本地分支>` 和 `/revie
 
 供客户端验证的实验接口在 `initialize` 的 `agentCapabilities._meta["com.github.yaoshining.codey/sessionPermissions"].modes` 提供可选档位。客户端可在空闲时发送 `_com.github.yaoshining.codey/sessionPermissions/setMode`，参数为 `{ "sessionId": "…", "mode": "auto-accept-edits" }`，成功时返回实际 `mode`。`session/new` 和 `session/load` 的同名 `_meta` 返回当前 `mode`。该接口不在模型选项中公布，当前 T3 Permissions 菜单尚未连接。
 
-#### Strict Bot ACP
+#### Strict Bot ACP v1
 
 Y3 Code 的 Bot 客户端可先运行 `codey acp --probe-bot-capabilities`。探测不需要模型账号或网络，不创建持久会话，只在标准输出返回一行 JSON。只读（v1）客户端应仅在 `protocolVersion: 1` 且 `readOnlySandbox: "supported"` 时启动：
 
@@ -141,3 +141,9 @@ codey acp --strict-bot --strict-bot-protocol=3 --sandbox=workspace-write \
 只读仍走 v1；原 v2 的探测、启动和审批行为保持不变。v3 与 v2 复用工作区会话存储，但每次连接都重新绑定 MCP 授权。客户端必须核验初始化返回的协议、规范工作区和 `runtimeMode`，以及 `approval: "bounded_permission_modes"`。权限选择只能在显式启动上限之内；当前会话降低档位后重新加载不会恢复较高档位。
 
 所有 v3 档位保留同一 Seatbelt、MCP 和 Skills 隔离。这里的全权限是已授权 Bot 范围内免逐项审批，并不解除宿主隔离；自动模式采用确定性的工作区规则，不冒充 AI 审批模型。未经授权的工具不能通过模式切换获得访问权。
+
+### Strict Bot ACP v4：宿主机完全访问
+
+只有用户显式授权时才使用 v4。macOS 上的 `codey acp --probe-bot-capabilities` 必须报告 `strictHostAccess.status: "supported"`，客户端还必须在 `initialize` 中确认 v4、`accessScope: "host"`、`permissionSemantics: "host_full_access"`、`runtimeMode: "full-access"` 和规范工作区路径。探测或启动失败时停止，不回退到普通 ACP。[启动参数和完整声明](../../codey/sandbox/macos/README.md#strict-bot-acp-v4-host-full-access)
+
+v4 的 Shell 以当前 macOS 用户运行，可访问用户有权使用的文件、网络和设备。工作区决定会话身份和起始目录，不限制宿主机访问范围。Codey 依然只连接显式指定的网关路由，也只加载私有清单中 SHA-256 校验通过的 Skill。取消会停止本轮的受管进程；关闭会话或断开 ACP 会结束本次授权。若只需要在工作区内免审批，请选 v3 的 `full-access`。

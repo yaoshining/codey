@@ -162,6 +162,7 @@ jobs:
           node --test codey/sandbox/bot-capabilities.test.mjs
           python3 -u codey/sandbox/macos/strict-bot.integration.py codey/bin/codey
           python3 -u codey/sandbox/macos/strict-bot-writable.integration.py codey/bin/codey
+          python3 -u codey/sandbox/macos/strict-bot-host.integration.py codey/bin/codey
 
   mcp-conformance:
     runs-on: ubuntu-latest

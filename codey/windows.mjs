@@ -11,7 +11,7 @@ const options = delimiter < 0 ? args : args.slice(0, delimiter);
 if (args.length === 2 && args[0] === "acp" && args[1] === "--probe-bot-capabilities") {
 	console.log(JSON.stringify(await probeBotCapabilities()));
 } else if (args[0] === "sandbox" || args[0] === "acp" ||
-	options.some((arg) => /^--(?:sandbox|native-auto(?:-plan)?)(?:=|$)/.test(arg))) {
+	options.some((arg) => /^--(?:sandbox|native-auto(?:-plan)?|strict-bot-protocol|bot-access-scope)(?:=|$)/.test(arg))) {
 	console.error("This Codey mode requires the macOS sandbox. On Windows use Codey directly, or select the native Codey provider in Y3.");
 	process.exitCode = 78;
 } else {

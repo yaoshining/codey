@@ -14,11 +14,11 @@ function deniedWrite(path, flags) {
 	return false;
 }
 
-function deniesNetwork(port) {
+function checkNetwork(port, allowed) {
 	return new Promise((resolve) => {
 		const socket = connect({ host: "127.0.0.1", port });
-		socket.once("connect", () => { socket.destroy(); resolve(false); });
-		socket.once("error", (error) => resolve(error.code === "EACCES" || error.code === "EPERM"));
+		socket.once("connect", () => { socket.destroy(); resolve(allowed); });
+		socket.once("error", (error) => resolve(!allowed && (error.code === "EACCES" || error.code === "EPERM")));
 	});
 }
 
@@ -53,21 +53,28 @@ try {
 			const { inside, gitCreates, gitOpens, networkPort } = args.writable;
 			writeFileSync(inside, "sandbox probe", { flag: "wx" });
 			if (!deniedWrite(args.hostProbe, "r+") || !gitCreates.every((path) => deniedWrite(path, "wx")) ||
-				!gitOpens.every((path) => deniedWrite(path, "r+")) || !await deniesNetwork(networkPort)) {
+				!gitOpens.every((path) => deniedWrite(path, "r+")) || !await checkNetwork(networkPort, false)) {
 				throw new Error("Seatbelt did not deny external writes, Git writes and worker network.");
 			}
+		}
+		if (args.hostManagedPort !== undefined && !await checkNetwork(args.hostManagedPort, args.hostManagedNetwork)) {
+			throw new Error("Managed host loopback policy check failed.");
+		}
+		if (args.writable || args.hostManagedPort !== undefined) {
 			console.log('{"checkScope":true}');
 			// Stay alive until the host verifies the inherited policy against this PID.
 			for await (const _ of process.stdin) { /* Wait for EOF. */ }
 		}
-		writeFileSync(join(process.env.TMPDIR, "worker-probe"), "sandbox probe");
-		let denied = false;
-		try {
-			readFileSync(args.hostProbe, "utf8");
-		} catch (error) {
-			denied = error.code === "EACCES" || error.code === "EPERM";
+		if (args.hostManagedPort === undefined) {
+			writeFileSync(join(process.env.TMPDIR, "worker-probe"), "sandbox probe");
+			let denied = false;
+			try {
+				readFileSync(args.hostProbe, "utf8");
+			} catch (error) {
+				denied = error.code === "EACCES" || error.code === "EPERM";
+			}
+			if (!denied) throw new Error("Seatbelt did not deny access to the host preflight file.");
 		}
-		if (!denied) throw new Error("Seatbelt did not deny access to the host preflight file.");
 		console.log(JSON.stringify({ ready: true }));
 	} else if (name === "review") {
 		const result = collectSandboxReview(process.cwd(), args.git, process.env.TMPDIR, args.metadata, args.base, args.commit, args.list);

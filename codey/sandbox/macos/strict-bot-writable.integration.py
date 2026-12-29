@@ -95,6 +95,7 @@ def run(binary):
         v1 = json.loads(probe.stdout)
         v2 = v1.pop("strictWritable")
         v3 = v1.pop("strictPermissions")
+        v1.pop("strictHostAccess")
         mac = sys.platform == "darwin"
         assert v1 == {"protocolVersion": 1, "platform": sys.platform, "readOnlySandbox": "supported" if mac else "unavailable",
                       "mcpIsolation": "gateway_only", "skillsIsolation": "allowlist_only",

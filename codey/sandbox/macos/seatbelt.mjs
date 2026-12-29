@@ -19,7 +19,7 @@ const exec = promisify(execFile);
 const reaperSource = fileURLToPath(new URL("./reap-worker.c", import.meta.url));
 const bundledReaper = fileURLToPath(new URL("./reap-worker.release", import.meta.url));
 
-async function prepareReaper(reaper, hostDir, signal) {
+export async function prepareReaper(reaper, hostDir, signal) {
 	signal?.throwIfAborted();
 	const marker = join(install, ".codey-release.json");
 	if (lstatSync(marker, { throwIfNoEntry: false })) {
@@ -42,7 +42,7 @@ async function prepareReaper(reaper, hostDir, signal) {
 }
 
 
-async function loopbackListener(server, signal) {
+export async function loopbackListener(server, signal) {
 	signal?.throwIfAborted();
 	await new Promise((resolve, reject) => {
 		server.once("error", reject);
@@ -212,12 +212,10 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 		let scopeDir, scope;
 		try {
 			scopeDir = mkdtempSync(join(hostDir, "call-"));
-			const marker = join(scopeDir, "marker"), control = join(scopeDir, "control");
-			scope = { reaper, marker, control, cleanupFailed: false };
+			scope = createWorkerScope(reaper, scopeDir);
 			const home = join(dir, "home");
 			mkdirSync(home, { mode: 0o700 });
-			for (const path of [marker, control]) writeFileSync(path, "", { mode: 0o600 });
-			return await runSeatbelt({ workspace, node, params: { ...params, SCRATCH: dir, SCOPE_MARKER: marker, SCOPE_CONTROL: control },
+			return await runSeatbelt({ workspace, node, params: { ...params, SCRATCH: dir },
 				env: { ...env, HOME: home, TMPDIR: dir, CODEY_SCOPED_WORKER: name === "ready" ? "ready" : "tool" }, policy, name, args, signal,
 				scope });
 		} finally {
@@ -328,12 +326,19 @@ export async function openSeatbelt(workspace, hostHome, signal, {
 	}
 }
 
-function runSeatbelt({ workspace, node, params, env, policy = profile, name, args, signal, scope }) {
+export function createWorkerScope(reaper, dir) {
+	const marker = join(dir, "marker"), control = join(dir, "control");
+	for (const path of [marker, control]) writeFileSync(path, "", { mode: 0o600, flag: "wx" });
+	return { reaper, marker, control, cleanupFailed: false };
+}
+
+export function runSeatbelt({ workspace, node, params, env, policy = profile, name, args, signal, scope }) {
 	const input = JSON.stringify({ name, args });
 	if (Buffer.byteLength(input) > outputLimit) throw new Error("Tool input exceeds 1 MiB.");
 	if (signal?.aborted) throw new Error("Operation cancelled.");
+	const scopedParams = scope ? { ...params, SCOPE_MARKER: scope.marker, SCOPE_CONTROL: scope.control } : params;
 	const child = spawn(backend, [
-		"-f", policy, ...Object.entries(params).flatMap(([key, value]) => ["-D", `${key}=${value}`]),
+		"-f", policy, ...Object.entries(scopedParams).flatMap(([key, value]) => ["-D", `${key}=${value}`]),
 		node, "--import", resolver, worker,
 	], { cwd: workspace, env, stdio: ["pipe", "pipe", "pipe"], detached: true });
 	return new Promise((resolveResult, reject) => {

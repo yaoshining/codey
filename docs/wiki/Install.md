@@ -47,7 +47,7 @@ codey --version
 
 如果当前终端尚未刷新 PATH，重新打开 PowerShell。正式版与源码安装使用不同的安装目录，保留原版本和配置。更新或回滚时下载相应正式版本的安装脚本并指定版本号。Codey 版本独立于 Pi；Pi 自带的 `update` 并不能更新 Codey 发行版。
 
-macOS 版支持严格 Bot ACP v1/v2/v3、五种权限选择、128 KiB Skill 白名单；Y3 客户端需对应适配。Linux 与 Windows 支持普通 Codey 会话，不支持 macOS Seatbelt 协议。[新版功能与发布说明](../../codey/CHANGELOG.md)
+macOS 版支持严格 Bot ACP v1/v2/v3、五种权限选择、128 KiB Skill 白名单。支持 v4 的 Codey 与 Y3 Code 版本还可协商[宿主机完全访问](Sandbox.md#strict-bot-acp-v4宿主机完全访问)，需用户显式授权。Linux 与 Windows 支持普通 Codey 会话，不支持 macOS Seatbelt 协议。[新版功能与发布说明](../../codey/CHANGELOG.md)
 
 ## 从源码安装已审查提交（开发用途）
 
