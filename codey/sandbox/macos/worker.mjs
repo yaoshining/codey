@@ -1,5 +1,6 @@
 // Runs only after the parent has started /usr/bin/sandbox-exec.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { closeSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -61,9 +62,25 @@ try {
 			throw new Error("Managed host loopback policy check failed.");
 		}
 		if (args.writable || args.hostManagedPort !== undefined) {
+			// For managed host access, prove cleanup against a real inherited,
+			// detached descendant, not just a query of the worker marker.
+			// The probe stays bounded even if the reaper cannot signal it.
+			let descendantExited;
+			if (args.hostManagedPort !== undefined) {
+				const descendant = spawn("/bin/sleep", ["15"], { detached: true, stdio: "ignore" });
+				descendantExited = new Promise((resolve) => {
+					descendant.once("error", () => resolve(false));
+					descendant.once("exit", (_code, signal) => resolve(signal === "SIGKILL"));
+				});
+				await once(descendant, "spawn");
+			}
 			console.log('{"checkScope":true}');
-			// Stay alive until the host verifies the inherited policy against this PID.
+			// Stay alive until the host verifies the inherited policy and, for
+			// host access, reaps the marked descendant while keeping this worker.
 			for await (const _ of process.stdin) { /* Wait for EOF. */ }
+			if (descendantExited && !await descendantExited) {
+				throw new Error("Managed host startup failed to terminate its marked descendant.");
+			}
 		}
 		if (args.hostManagedPort === undefined) {
 			writeFileSync(join(process.env.TMPDIR, "worker-probe"), "sandbox probe");

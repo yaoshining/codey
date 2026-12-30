@@ -377,7 +377,10 @@ export function runSeatbelt({ workspace, node, params, env, policy = profile, na
 			const line = data.toString("utf8", 0, newline);
 			control = undefined;
 			if (name === "ready" && line === '{"checkScope":true}') {
-				controlTask = reap(child.pid, "verify").then(() => child.stdin.end(), () => terminate("Seatbelt worker scope verification failed."));
+				controlTask = reap(child.pid, "verify").then(async () => {
+					if (args.hostManagedPort !== undefined) await reap(child.pid);
+					child.stdin.end();
+				}).catch(() => terminate("Seatbelt worker scope verification or startup cleanup failed."));
 			} else if (name === "bash" && line === '{"bashExited":true}') {
 				// A background job can hold the shell's output pipes open after bash exits.
 				controlTask = reap(child.pid).catch(() => terminate("Seatbelt worker process cleanup failed."));

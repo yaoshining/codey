@@ -2,6 +2,12 @@
 
 Codey has its own [Semantic Versioning](https://semver.org/) independently of the embedded Pi runtime. `codey --version` displays the Codey version; `codey --pi-version` displays the pinned Pi version. Releases use `codey-vMAJOR.MINOR.PATCH` tags. Increment PATCH for compatible fixes, MINOR for meaningful new capabilities (including incompatible changes while 0.x), and MAJOR for stable breaking changes. Update `codey/version.mjs` and this changelog together before tagging. Never overwrite a released tag or asset.
 
+## Unreleased
+
+### Added
+
+- Strict Bot ACP v4 explicitly authorized macOS managed-host full access, separately detected from the existing workspace-bound v1–v3 modes. Host capability preflight verifies both inherited process identity and actual termination of a marked detached descendant before advertising support. Structured file tools remain offline, MCP is gateway-only, Skills remain digest-pinned, and cleanup failures fail closed.
+
 ## 0.2.2
 
 Fixes passive Y3 model discovery while retaining the native DevEco login and Pi 1.12.0 runtime.
