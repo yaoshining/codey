@@ -118,11 +118,12 @@ export function isInSkillWritableRoot(path, roots) {
 	}
 }
 
-export function readAllowedSkills(path, writableRoots) {
-	const privateManifest = writableRoots !== undefined;
+export function readAllowedSkills(path, writableRoots, { requireDigests = false } = {}) {
+	const privateManifest = writableRoots !== undefined || requireDigests;
 	const skills = new Map();
-	if (path === undefined) return skills;
+	if (path === undefined && !requireDigests) return skills;
 	const fail = (reason = "expected a bounded JSON array of unique skill entries.") => new Error(`Invalid --allowed-skills-file: ${reason}`);
+	if (path === undefined) throw fail("a private manifest is required for managed host access.");
 	const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (privateManifest ? constants.O_NOFOLLOW : 0));
 	let entries;
 	try {
@@ -140,6 +141,7 @@ export function readAllowedSkills(path, writableRoots) {
 			!Object.keys(entry).every((key) => key === "name" || key === "path" || (privateManifest && key === "sha256")) ||
 			!validName(entry.name) || skills.has(entry.name) || typeof entry.path !== "string" || !entry.path ||
 			(entry.sha256 !== undefined && (typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256)))) throw fail();
+		if (requireDigests && !entry.sha256) throw fail("every host-access skill requires a trusted sha256 digest.");
 		const selectedPath = realpathSync(resolve(dirname(resolve(path)), entry.path));
 		if (writableRoots && isInSkillWritableRoot(selectedPath, writableRoots) && !entry.sha256) {
 			throw fail("a skill inside a writable root requires a trusted sha256 digest.");

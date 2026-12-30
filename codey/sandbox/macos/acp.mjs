@@ -11,10 +11,10 @@ import { ReviewError } from "../../review-batches.mjs";
 import { mergeReviewCommit, missingReviewCommit } from "../../review-target.mjs";
 import { chooseReviewScope, interactiveReviewOption } from "../../review-picker.mjs";
 import { codeyVersion } from "../../version.mjs";
-import { strictBotCapability, strictWritableCapability, strictPermissionCapability, strictPermissionModes } from "../bot-capabilities.mjs";
+import { strictBotCapability, strictWritableCapability, strictPermissionCapability, strictPermissionModes, strictHostCapability } from "../bot-capabilities.mjs";
 import { botApprovalGate, needsBotApproval } from "./bot-approval.mjs";
 import { discoverSkills, loadSkill, maxSkillBytes, projectSkillsCommand } from "./acp-skills.mjs";
-import { connectBotMcp, validateBotMcp } from "./bot-mcp.mjs";
+import { connectBotMcp, parseBotGateway, validateBotMcp } from "./bot-mcp.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { nativePlanSession, parseNativePlan, planDialogueMessage, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
@@ -192,7 +192,7 @@ function skillSelection(request, parts, isT3) {
 }
 
 export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, planEnabled = false,
-	strictWritable = false, gatewayOrigin, strictProtocol = 2, botRuntimeMode = supervised,
+	strictWritable = false, gatewayOrigin, strictProtocol = 2, accessScope, botRuntimeMode = supervised,
 	input = process.stdin, stdout = process.stdout }) {
 	const startup = new AbortController();
 	let initialized = false;
@@ -204,22 +204,27 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	let skippedUserSkills = new Map();
 	let active;
 	let pending;
+	let revocation;
 	let turn;
 	let formSupported = false;
 	let formRequest;
 	let reportedMcp = false;
 	const strictBot = allowedSkills !== undefined;
-	if ((strictWritable && (!strictBot || gatewayOrigin === undefined)) ||
-		(strictBot && (permissionCeiling !== (strictWritable ? "workspace-write" : "read-only") || planEnabled))) {
+	const hostAccess = strictProtocol === 4;
+	if (hostAccess ? (!strictBot || strictWritable || accessScope !== "host" || botRuntimeMode !== "full-access" ||
+		permissionCeiling !== undefined || planEnabled || typeof gatewayOrigin !== "string" || parseBotGateway(gatewayOrigin) !== gatewayOrigin)
+		: (accessScope !== undefined || (strictWritable && (!strictBot || gatewayOrigin === undefined)) ||
+			(strictBot && (permissionCeiling !== (strictWritable ? "workspace-write" : "read-only") || planEnabled)))) {
 		throw new Error("Invalid strict Bot launch.");
 	}
+	const hasPermissions = hostAccess || permissionCeiling !== undefined;
 	const extendedPermissions = strictWritable && strictProtocol === 3;
 	if (extendedPermissions && !strictPermissionModes.includes(botRuntimeMode)) throw new Error("Invalid strict Bot permission ceiling.");
-	const launchMode = extendedPermissions ? botRuntimeMode : supervised;
+	const launchMode = hostAccess || extendedPermissions ? botRuntimeMode : supervised;
 	const approvalGate = strictWritable ? botApprovalGate(write,
 		() => closing || !active || !turn || turn.cancelled ? undefined : { sessionId: active.id, workspace, turn, mode: active.permission.mode }, maxFrame) : undefined;
 	const listSkills = () => strictBot ? [...allowedSkills.values()] : userSkills;
-	const permittedModes = extendedPermissions ? strictPermissionModes.slice(0, strictPermissionModes.indexOf(launchMode) + 1) :
+	const permittedModes = hostAccess ? [launchMode] : extendedPermissions ? strictPermissionModes.slice(0, strictPermissionModes.indexOf(launchMode) + 1) :
 		permissionCeiling === "workspace-write" && !strictWritable ? [supervised, autoAccept] : [supervised];
 	const permissionState = () => active.permission ? { _meta: { [permissionCapability]: { mode: active.permission.mode } } } : {};
 
@@ -328,6 +333,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			throw new RequestError("A symlinked .git directory is unsupported.");
 		}
 		if (!Array.isArray(params.mcpServers)) throw new RequestError("mcpServers must be an array.");
+		if (hostAccess && !params.mcpServers.length) throw new RequestError("Strict host access requires an explicit MCP gateway route.");
 		let servers;
 		if (strictBot) {
 			try { servers = validateBotMcp(params.mcpServers, gatewayOrigin); }
@@ -384,8 +390,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				if (error instanceof SandboxRpcResumeError) throw new RequestError(error.message);
 				throw new RequestError("The saved Codey ACP session could not be opened safely.");
 			}
-			// Never restore a saved escalation. A negotiated strict v3 launch uses the host's explicit ceiling.
-			const permission = permissionCeiling === undefined ? undefined : {
+			// Never restore a saved escalation; the explicit launch determines the ceiling.
+			const permission = !hasPermissions ? undefined : {
 				mode: extendedPermissions && sameSession ? active.permission.mode : launchMode,
 			};
 			const plan = file.planCapable ? nativePlanSession(file.manager) : undefined;
@@ -713,11 +719,14 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			// The client name only selects fewer capabilities for the lifetime of this process.
 			const metadataOnly = !strictBot && params.clientInfo?.name === "t3-code-provider-test";
 			let prepared;
-			try { prepared = await prepare(metadataOnly, startup.signal); }
-			catch (error) {
+			try {
+				prepared = await prepare(metadataOnly, startup.signal);
+				if (hostAccess && prepared.sandbox?.accessScope !== "host") throw new Error("Managed host backend not prepared.");
+			} catch (error) {
 				if (!strictBot) throw error;
 				console.error("Codey strict Bot ACP:", error.message);
-				throw new RequestError(strictWritable ? "Could not initialize strict writable Codey ACP." :
+				throw new RequestError(hostAccess ? "Could not initialize strict host Codey ACP." :
+					strictWritable ? "Could not initialize strict writable Codey ACP." :
 					"Could not initialize strict read-only Codey ACP.", -32603);
 			}
 			startup.signal.throwIfAborted();
@@ -732,7 +741,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				discovery = setupDiscovery(catalog, prepared.model);
 			} else {
 				({ workspace, runtime, model, createSession, managedProviders, defaultThinkingLevel, runProjectSkill, sandbox } = prepared);
-				open = strictBot ? strictBotAcpSessions(home, workspace, strictWritable ? 2 : 1) :
+				open = strictBot ? strictBotAcpSessions(home, workspace, hostAccess ? 4 : strictWritable ? 2 : 1) :
 					sandboxAcpSessions(home, workspace, permissionCeiling !== undefined, planEnabled);
 			}
 			return {
@@ -740,9 +749,11 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				agentCapabilities: metadataOnly ? { loadSession: false, sessionCapabilities: { delete: {} } } : {
 					loadSession: true, promptCapabilities: { image: false, audio: false, embeddedContext: false },
 					...(strictBot ? { mcpCapabilities: { http: gatewayOrigin !== null, sse: false } } : {}),
-					...(permissionCeiling === undefined ? {} : { _meta: {
+					...(!hasPermissions ? {} : { _meta: {
 						[permissionCapability]: { modes: permittedModes },
-						...(strictBot ? { y3BotStrict: strictWritable ? {
+						...(strictBot ? { y3BotStrict: hostAccess ? {
+							...strictHostCapability, workspace, runtimeMode: launchMode, workerNetwork: "deny", httpMcp: true,
+						} : strictWritable ? {
 							...(extendedPermissions ? strictPermissionCapability : strictWritableCapability), workspace, runtimeMode: launchMode,
 						} : strictBotCapability } : {}),
 					} }),
@@ -752,7 +763,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		}
 		if (!initialized) throw new RequestError("Initialize the ACP connection first.");
 		if (discovery) return discovery(method, params);
-		if (!open) throw new RequestError("Codey could not start Seatbelt for this workspace.", -32603);
+		if (!open) throw new RequestError(hostAccess ? "No active strict host grant. Start a new Codey process." :
+			"Codey could not start Seatbelt for this workspace.", -32603);
 		switch (method) {
 			case "session/new": {
 				const servers = checkSetup(params);
@@ -769,11 +781,11 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				return { ...config(active.session, true), ...permissionState() };
 			}
 			case setPermissionMode: {
-				if (permissionCeiling === undefined) throw methodNotFound();
+				if (!hasPermissions) throw methodNotFound();
 				checkedSession(params);
 				if (active.plan?.active) throw new RequestError("Permission mode cannot change while Plan is active.");
 				if (!extendedPermissions && params.mode === "auto") throw new RequestError("Auto is unavailable. Codey has no automatic approval reviewer in this mode.");
-				if (!extendedPermissions && params.mode === "full-access") throw new RequestError("Full access is unavailable in Codey ACP.");
+				if (!hostAccess && !extendedPermissions && params.mode === "full-access") throw new RequestError("Full access is unavailable in Codey ACP.");
 				if (!permittedModes.includes(params.mode)) throw new RequestError("Permission mode is unknown or exceeds the launch ceiling.");
 				active.permission.mode = params.mode;
 				return { mode: active.permission.mode };
@@ -820,6 +832,21 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			if (method === "session/cancel" && params?.sessionId === active?.id) cancel();
 			return;
 		}
+		if (hostAccess && method === "session/close" && !revocation && active && params?.sessionId === active.id) {
+			open = undefined;
+			cancel();
+			revocation = (async () => {
+				const [, cleanup] = await Promise.allSettled([pending, sandbox.close()]);
+				const session = active;
+				active = undefined;
+				try { session.session.dispose(); } finally {
+					session.release();
+					await session.mcp.close();
+				}
+				if (cleanup.status === "rejected") throw cleanup.reason;
+			})().then(() => write({ id, result: {} }), () => failure(id, -32603, "Could not close strict host access."));
+			return;
+		}
 		if (pending) {
 			failure(id, -32600, "Wait for the active request or send session/cancel.");
 			return;
@@ -855,7 +882,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		if (!closing) throw error;
 	} finally {
 		disconnect();
-		await pending;
+		await Promise.all([pending, revocation]);
 		try { active?.session.dispose(); } finally {
 			active?.release();
 			await active?.mcp?.close();

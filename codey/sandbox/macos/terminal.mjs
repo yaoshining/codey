@@ -20,6 +20,7 @@ import { strictPermissionModes } from "../bot-capabilities.mjs";
 import { parseBotGateway } from "./bot-mcp.mjs";
 import { isInSkillWritableRoot, manageSkillTrust, readAllowedSkills } from "./acp-skills.mjs";
 import { hostModel } from "./host-model.mjs";
+import { openHostManaged } from "./host-managed.mjs";
 import { httpsReadTool } from "./https-read.mjs";
 import { projectDomains } from "./project-domains.mjs";
 import { nativePlanSession, parseNativePlan } from "./plan.mjs";
@@ -96,12 +97,14 @@ async function launch() {
 		console.log(manageSkillTrust(realpathSync(homedir()), process.argv.slice(3)));
 		return;
 	}
-	const { values } = parseArgs({
+	const { values, tokens } = parseArgs({
+		tokens: true,
 		options: {
 			sandbox: { type: "string" },
 			"acp-permissions": { type: "boolean" },
 			"strict-bot": { type: "boolean" },
 			"strict-bot-protocol": { type: "string" },
+			"bot-access-scope": { type: "string" },
 			"bot-runtime-mode": { type: "string" },
 			"bot-mcp-gateway": { type: "string" },
 			"allowed-skills-file": { type: "string" },
@@ -129,7 +132,19 @@ async function launch() {
 	const strictProtocol = values["strict-bot-protocol"];
 	const strictWritable = strictProtocol === "2" || strictProtocol === "3";
 	const botRuntimeMode = values["bot-runtime-mode"];
-	if (strictWritable) {
+	const accessScope = values["bot-access-scope"];
+	const strictHostAccess = strictProtocol === "4";
+	const hostFlags = tokens.some((token) => token.kind === "option" &&
+		(token.name === "bot-access-scope" || (token.name === "strict-bot-protocol" && token.value === "4")));
+	if (hostFlags) {
+		const names = tokens.filter((token) => token.kind === "option").map((token) => token.name);
+		if (!acp || !strictBot || !strictHostAccess || accessScope !== "host" || botRuntimeMode !== "full-access" ||
+			!values.workspace || !values["allowed-skills-file"] || !values["bot-mcp-gateway"] ||
+			values.sandbox !== undefined || values["acp-plan"] !== undefined || values["acp-permissions"] !== undefined ||
+			new Set(names).size !== names.length) {
+			throw new Error("Strict Bot host access requires codey acp --strict-bot --strict-bot-protocol=4 --bot-access-scope=host --bot-runtime-mode=full-access --workspace=<canonical-directory> --allowed-skills-file=<path> --bot-mcp-gateway=<origin>, without sandbox, Plan, permissions or duplicate options.");
+		}
+	} else if (strictWritable) {
 		const supported = strictProtocol === "2" ? ["approval-required"] : strictPermissionModes;
 		if (!acp || !strictBot || values.sandbox !== "workspace-write" || !supported.includes(botRuntimeMode) ||
 			!values.workspace || values["acp-permissions"]) {
@@ -145,13 +160,13 @@ async function launch() {
 	}
 	if (values["allowed-skills-file"] !== undefined && !strictBot) throw new Error("--allowed-skills-file requires --strict-bot.");
 	if (strictBot && values["acp-plan"]) throw new Error("Plan mode is unavailable with --strict-bot.");
-	const gatewayOrigin = strictWritable ? (values["bot-mcp-gateway"] === undefined ? null :
+	const gatewayOrigin = strictWritable || strictHostAccess ? (values["bot-mcp-gateway"] === undefined ? null :
 		parseBotGateway(values["bot-mcp-gateway"])) : undefined;
 	if (acp) {
-		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only --strict-bot [--allowed-skills-file=<path>]\n       codey acp --strict-bot --strict-bot-protocol=2 --sandbox=workspace-write --bot-runtime-mode=approval-required --workspace=<directory> [--allowed-skills-file=<path>] [--bot-mcp-gateway=<origin>]\n       codey acp --strict-bot --strict-bot-protocol=3 --sandbox=workspace-write --bot-runtime-mode=<approval-required|auto-accept-edits|auto|full-access> --workspace=<directory> [--allowed-skills-file=<path>] [--bot-mcp-gateway=<origin>]\n       codey acp --probe-bot-capabilities\n       codey acp skills --help";
+		const acpHelp = "Usage: codey acp --sandbox=workspace-write [--acp-permissions] [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only [--acp-plan] [--workspace <directory>] [--provider <name> --model <id>]\n       codey acp --sandbox=read-only --strict-bot [--allowed-skills-file=<path>]\n       codey acp --strict-bot --strict-bot-protocol=2 --sandbox=workspace-write --bot-runtime-mode=approval-required --workspace=<directory> [--allowed-skills-file=<path>] [--bot-mcp-gateway=<origin>]\n       codey acp --strict-bot --strict-bot-protocol=3 --sandbox=workspace-write --bot-runtime-mode=<approval-required|auto-accept-edits|auto|full-access> --workspace=<directory> [--allowed-skills-file=<path>] [--bot-mcp-gateway=<origin>]\n       codey acp --strict-bot --strict-bot-protocol=4 --bot-access-scope=host --bot-runtime-mode=full-access --workspace=<canonical-directory> --allowed-skills-file=<path> --bot-mcp-gateway=<origin>\n       codey acp --probe-bot-capabilities\n       codey acp skills --help";
 		if (values.help) return console.log(acpHelp);
-		if (!["workspace-write", "read-only"].includes(values.sandbox)) throw new Error(acpHelp);
-		if (Object.keys(values).some((key) => !["sandbox", "acp-permissions", "acp-plan", "workspace", "provider", "model", "strict-bot", "allowed-skills-file", "strict-bot-protocol", "bot-runtime-mode", "bot-mcp-gateway"].includes(key))) {
+		if (!strictHostAccess && !["workspace-write", "read-only"].includes(values.sandbox)) throw new Error(acpHelp);
+		if (Object.keys(values).some((key) => !["sandbox", "acp-permissions", "acp-plan", "workspace", "provider", "model", "strict-bot", "allowed-skills-file", "strict-bot-protocol", "bot-runtime-mode", "bot-mcp-gateway", "bot-access-scope"].includes(key))) {
 			throw new Error("Unsupported option for Codey ACP.");
 		}
 	} else if (values["acp-permissions"] || values["acp-plan"] || values.sandbox !== "workspace-write") {
@@ -208,7 +223,7 @@ async function launch() {
 		if (!lstatSync(nativeWorkspace).isDirectory()) throw new Error("The workspace must be a directory.");
 	}
 	if (process.platform !== "darwin") {
-		const error = new Error(`${values.sandbox} requires macOS Seatbelt.`);
+		const error = new Error(strictHostAccess ? "Strict Bot managed host access requires macOS." : `${values.sandbox} requires macOS Seatbelt.`);
 		if (nativeAuto && !nativeAutoPlan && values.session === undefined) {
 			validateWorkspaceRoots(nativeWorkspace, realpathSync(homedir()));
 			return reportUnavailable(error);
@@ -219,10 +234,11 @@ async function launch() {
 	if (Boolean(values.provider) !== Boolean(values.model)) throw new Error("Specify --provider and --model together.");
 
 	const home = realpathSync(homedir());
-	const boundWorkspace = strictWritable ? realpathSync(values.workspace) : undefined;
+	const boundWorkspace = strictWritable || strictHostAccess ? realpathSync(values.workspace) : undefined;
+	if (strictHostAccess && values.workspace !== boundWorkspace) throw new Error("Host access requires a canonical --workspace path.");
 	if (boundWorkspace && !lstatSync(boundWorkspace).isDirectory()) throw new Error("The workspace must be a directory.");
 	const skillsPath = values["allowed-skills-file"];
-	const skillsManifest = strictWritable && skillsPath !== undefined ? realpathSync(skillsPath) : undefined;
+	const skillsManifest = (strictWritable || strictHostAccess) && skillsPath !== undefined ? realpathSync(skillsPath) : undefined;
 	let scratchRoot;
 	let hostDir;
 	let runtime;
@@ -240,7 +256,7 @@ async function launch() {
 		if (!metadataOnly) {
 			workspace = boundWorkspace ?? nativeWorkspace ?? realpathSync(resolve(values.workspace ?? process.cwd()));
 			if (!lstatSync(workspace).isDirectory()) throw new Error("The workspace must be a directory.");
-			initial = await openSeatbelt(workspace, home, signal, {
+			initial = strictHostAccess ? await openHostManaged(workspace, home, signal) : await openSeatbelt(workspace, home, signal, {
 				permissionCeiling, strictReadOnly: strictBot && !strictWritable, strictWritable, skillsManifest, scratchRoot,
 				planInspection: (!rpc && !acp) || (acp && values["acp-plan"]) || (nativeAutoPlan && !values["no-tools"]),
 			});
@@ -316,12 +332,14 @@ async function launch() {
 		if (acp) {
 			if (strictWritable) scratchRoot = mkdtempSync("/private/tmp/codey-sandbox-worker-");
 			const writableRoots = strictWritable ? [boundWorkspace, scratchRoot] : undefined;
-			if (skillsManifest && isInSkillWritableRoot(skillsManifest, writableRoots)) {
+			const manifestExcludedRoots = strictHostAccess ? [boundWorkspace] : writableRoots;
+			if (skillsManifest && isInSkillWritableRoot(skillsManifest, manifestExcludedRoots)) {
 				throw new Error("The private allowed-skills file must be outside writable roots.");
 			}
-			const allowedSkills = strictBot ? readAllowedSkills(skillsManifest ?? skillsPath, writableRoots) : undefined;
-			return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, strictWritable, gatewayOrigin,
-				strictProtocol: strictProtocol === "3" ? 3 : 2, botRuntimeMode, planEnabled: values["acp-plan"] === true });
+			const allowedSkills = strictBot ? readAllowedSkills(skillsManifest ?? skillsPath, writableRoots,
+				{ requireDigests: strictHostAccess }) : undefined;
+			return await runSandboxAcp({ home, prepare, wireWrite, permissionCeiling, allowedSkills, strictWritable, gatewayOrigin, accessScope,
+				strictProtocol: strictProtocol === undefined ? 2 : Number(strictProtocol), botRuntimeMode, planEnabled: values["acp-plan"] === true });
 		}
 		let prepared;
 		try {
@@ -380,7 +398,7 @@ async function launch() {
 		try {
 			await runtime?.settleCredentialWrites();
 		} finally {
-			try { initial?.close(); } finally {
+			try { await initial?.close(); } finally {
 				if (scratchRoot) rmSync(scratchRoot, { recursive: true, force: true });
 				if (hostDir) rmSync(hostDir, { recursive: true, force: true });
 			}

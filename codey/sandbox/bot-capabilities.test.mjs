@@ -23,6 +23,9 @@ export async function openSeatbelt(_workspace, _home, _signal, options) {
 	} };
 }
 `);
+		writeFileSync(join(root, "macos", "host-managed.mjs"), `
+export async function runHostManagedPreflight() { throw new Error("host helper unavailable"); }
+`);
 		const start = performance.now();
 		const result = spawnSync(process.execPath, [join(root, "bot-probe-entry.mjs")], { encoding: "utf8", timeout: 4000 });
 		const elapsed = performance.now() - start;
@@ -30,7 +33,10 @@ export async function openSeatbelt(_workspace, _home, _signal, options) {
 		assert.equal(result.status, 0, result.stderr);
 		assert.ok(existsSync(cleanupStarted), "the writable cleanup must actually run");
 		assert.ok(elapsed >= 1800 && elapsed < 2750, `probe took ${Math.round(elapsed)}ms`);
-		const { strictWritable, strictPermissions, ...v1 } = JSON.parse(result.stdout);
+		const { strictWritable, strictPermissions, strictHostAccess, ...v1 } = JSON.parse(result.stdout);
+		assert.equal(strictHostAccess.status, "unsupported");
+		assert.deepEqual(strictHostAccess.runtimeModes, []);
+		assert.deepEqual(strictHostAccess.reasons, ["host_managed_preflight_failed"]);
 		assert.equal(strictPermissions.status, "unavailable");
 		assert.deepEqual(strictPermissions.runtimeModes, []);
 		assert.deepEqual(v1, {

@@ -19,6 +19,11 @@ export const strictPermissionCapability = {
 	permissionSemantics: "workspace_bound",
 };
 
+export const strictHostCapability = {
+	protocolVersion: 4, accessScope: "host", permissionSemantics: "host_full_access", backend: "darwin-host-managed",
+	mcpIsolation: isolation.mcpIsolation, skillsIsolation: isolation.skillsIsolation, hostNetwork: "allow", localDevices: "allow",
+};
+
 export async function runWritablePreflight(signal) {
 	const root = mkdtempSync("/private/tmp/codey-bot-write-probe-");
 	try {
@@ -33,28 +38,30 @@ export async function runWritablePreflight(signal) {
 	}
 }
 
+async function probePreflight(platform, option, reasonPrefix) {
+	if (platform !== "darwin") return ["sandbox_unsupported_platform"];
+	// Even synchronous filesystem cleanup must not run on the v1 probe's event loop.
+	const entry = fileURLToPath(new URL("./bot-probe-entry.mjs", import.meta.url));
+	const child = spawn(process.execPath, [entry, option], { stdio: "ignore" });
+	const result = new Promise((resolve) => {
+		child.once("error", () => resolve([`${reasonPrefix}_preflight_failed`]));
+		child.once("exit", (code) => resolve(code === 0 ? [] : [`${reasonPrefix}_preflight_failed`]));
+	});
+	let timer;
+	// Leave time for launch and JSON output within Y3 Code's 3s outer probe budget.
+	const deadline = new Promise((resolve) => {
+		timer = setTimeout(() => {
+			child.unref();
+			child.kill("SIGTERM");
+			resolve([`${reasonPrefix}_preflight_timeout`]);
+		}, 2000).unref();
+	});
+	try { return await Promise.race([result, deadline]); }
+	finally { clearTimeout(timer); }
+}
+
 async function probeWritable(platform) {
-	let reasons = ["sandbox_unsupported_platform"];
-	if (platform === "darwin") {
-		// Even synchronous filesystem cleanup must not run on the v1 probe's event loop.
-		const entry = fileURLToPath(new URL("./bot-probe-entry.mjs", import.meta.url));
-		const child = spawn(process.execPath, [entry, "--writable-preflight"], { stdio: "ignore" });
-		const result = new Promise((resolve) => {
-			child.once("error", () => resolve(["writable_sandbox_preflight_failed"]));
-			child.once("exit", (code) => resolve(code === 0 ? [] : ["writable_sandbox_preflight_failed"]));
-		});
-		let timer;
-		// Leave time for launch and JSON output within Y3 Code's 3s outer probe budget.
-		const deadline = new Promise((resolve) => {
-			timer = setTimeout(() => {
-				child.unref();
-				child.kill("SIGTERM");
-				resolve(["writable_sandbox_preflight_timeout"]);
-			}, 2000).unref();
-		});
-		try { reasons = await Promise.race([result, deadline]); }
-		finally { clearTimeout(timer); }
-	}
+	const reasons = await probePreflight(platform, "--writable-preflight", "writable_sandbox");
 	return {
 		...strictWritableCapability, status: reasons.length ? "unavailable" : "supported",
 		runtimeModes: reasons.length ? [] : ["approval-required"], reasons,
@@ -90,10 +97,14 @@ async function probeReadOnly(platform) {
 
 export async function probeBotCapabilities() {
 	const platform = process.platform;
-	const [strictWritable, reasons] = await Promise.all([probeWritable(platform), probeReadOnly(platform)]);
+	const [strictWritable, reasons, hostReasons] = await Promise.all([
+		probeWritable(platform), probeReadOnly(platform), probePreflight(platform, "--host-managed-preflight", "host_managed"),
+	]);
 	const strictPermissions = {
 		...strictPermissionCapability, status: strictWritable.status,
 		runtimeModes: strictWritable.status === "supported" ? strictPermissionModes : [], reasons: strictWritable.reasons,
 	};
-	return { ...isolation, platform, readOnlySandbox: reasons.length ? "unavailable" : "supported", reasons, strictWritable, strictPermissions };
+	const strictHostAccess = { ...strictHostCapability, platform, status: hostReasons.length ? "unsupported" : "supported",
+		runtimeModes: hostReasons.length ? [] : ["full-access"], reasons: hostReasons };
+	return { ...isolation, platform, readOnlySandbox: reasons.length ? "unavailable" : "supported", reasons, strictWritable, strictPermissions, strictHostAccess };
 }

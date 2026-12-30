@@ -153,3 +153,38 @@ codey acp --strict-bot --strict-bot-protocol=3 --sandbox=workspace-write \
 The host must verify protocol 3, the canonical workspace, `approval: "bounded_permission_modes"`, `permissionSemantics: "workspace_bound"`, and the requested `runtimeMode` before sending a prompt. The ACP permission mode extension advertises only the modes up to the launch ceiling; `setMode` cannot elevate above it. A new or reopened session uses the explicit host launch policy, not approvals serialized in old history. Reloading the current session preserves its current lowered mode. V3 shares the v2 host-owned session directory, with fresh MCP authorization on each load.
 
 All four modes retain the exact v2 Seatbelt workspace scope, Git/credential protection, offline worker, fixed Skills and gateway-only MCP allowlist. `auto` is deterministic for sandbox-local operations, not an AI approval reviewer. `full-access` means no per-call prompts **within the authorized Bot scope**, not an unrestricted host shell. The v1 read-only mode remains separate. Do not use a non-strict ACP fallback when the capability or attestation is missing.
+
+## Strict Bot ACP v4 (Host Full Access)
+
+This is a separate, user-granted macOS capability, not an escalation of v3. Check that the probe's `strictHostAccess` object reports protocol 4, `status: "supported"` and `runtimeModes: ["full-access"]`; otherwise do not launch. A probe failure lists the reason and advertises no modes.
+
+```sh
+codey acp --strict-bot --strict-bot-protocol=4 --bot-access-scope=host \
+  --bot-runtime-mode=full-access --workspace=/absolute/canonical/project \
+  --bot-mcp-gateway=https://gateway.example --allowed-skills-file=/private/path/allowed.json
+```
+
+Do not pass a `--sandbox` or Plan flag. Standard ACP still negotiates version 1. Verify `agentCapabilities._meta.y3BotStrict` against the grant and canonical workspace before using the connection:
+
+```json
+{
+  "protocolVersion": 4,
+  "accessScope": "host",
+  "permissionSemantics": "host_full_access",
+  "runtimeMode": "full-access",
+  "workspace": "/absolute/canonical/project",
+  "backend": "darwin-host-managed",
+  "mcpIsolation": "gateway_only",
+  "skillsIsolation": "allowlist_only",
+  "hostNetwork": "allow",
+  "localDevices": "allow",
+  "workerNetwork": "deny",
+  "httpMcp": true
+}
+```
+
+Host bash runs in the bound workspace as the current OS user, with normal host file, network, and device permissions. Structured file tools can access host files but run without network. The shell's Seatbelt tag is for cleanup, not workspace confinement: Codey reaps inherited processes, including those that leave the process group. Cancel stops the current turn; closing the session or ACP process ends the grant. Codey cannot undo commands or stop unrelated services that receive requests over the host network. To switch back to workspace isolation, close and launch the appropriate earlier protocol; never fall back to non-strict ACP.
+
+For both `session/new` and `session/load`, send at least one explicit HTTP MCP route on the bound gateway. Only the v2 gateway routes are accepted; host shell network access does not enable MCP discovery or additional MCP transports. Supply a private Skills manifest outside the workspace, using `[]` if no Skills are granted. Every entry requires a trusted SHA-256 digest, even if its file is outside the workspace. The verified launch snapshot and both 128 KiB limits apply.
+
+Run the local mock integration with `python3 -u codey/sandbox/macos/strict-bot-host.integration.py codey/bin/codey`. Append an absolute `adb` path to also run a read-only `adb devices -l` through the v4 shell.
