@@ -14,7 +14,7 @@ import { codeyVersion } from "../../version.mjs";
 import { strictBotCapability, strictWritableCapability, strictPermissionCapability, strictPermissionModes, strictHostCapability } from "../bot-capabilities.mjs";
 import { botApprovalGate, needsBotApproval } from "./bot-approval.mjs";
 import { discoverSkills, loadSkill, maxSkillBytes, projectSkillsCommand } from "./acp-skills.mjs";
-import { connectBotMcp, parseBotGateway, validateBotMcp } from "./bot-mcp.mjs";
+import { BotMcpStartupError, connectBotMcp, parseBotGateway, validateBotMcp } from "./bot-mcp.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { nativePlanSession, parseNativePlan, planDialogueMessage, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
@@ -34,10 +34,41 @@ const t3HandoffCoverage = /^(?:(?:Provider|Y3 Code provider) context handoff\. T
 const t3CondensedHandoff = /^Context handoff \((?:(?:full_thread_summary|delta_since_target_last_seen|fork_delta_summary|checkpoint_summary|manual_context)(?:, |(?=\))))+\)\. \d+ handoff records; detailed coverage references omitted\. Recover an omitted item only when the request needs it, /;
 
 class RequestError extends Error {
-	constructor(message, code = -32602) {
+	constructor(message, code = -32602, data) {
 		super(message);
 		this.code = code;
+		this.data = data;
 	}
+}
+
+const modelUnavailable = (message) => new RequestError(message, -32011, { kind: "model_unavailable" });
+const modelAuthMissing = () => new RequestError("Model credentials are missing. Sign in with /login in ordinary Codey.", -32000);
+
+async function emptyCatalogError(runtime, signal) {
+	const providers = runtime.getProviders();
+	// An empty catalog alone says nothing about login, even with providers registered.
+	if (runtime.getModels().length && providers.length && !runtime.getError() &&
+		!providers.some(({ id }) => runtime.hasConfiguredAuth(id))) {
+		const checks = await Promise.allSettled(providers.map(({ id }) => runtime.checkAuth(id, { signal })));
+		signal.throwIfAborted();
+		if (checks.every((check) => check.status === "fulfilled" && check.value === undefined)) return modelAuthMissing();
+	}
+	return modelUnavailable("No model is available in the Codey catalog.");
+}
+
+async function requireSelectedModel(runtime, model, signal) {
+	if (!model) throw modelUnavailable("Select an available model before continuing.");
+	if (runtime.hasConfiguredAuth(model.provider)) return;
+	if (!runtime.getProvider(model.provider)) throw modelUnavailable("The selected model provider is unavailable.");
+	if (!await runtime.checkAuth(model.provider, { signal })) throw modelAuthMissing();
+}
+
+async function closeSessionResources(release, mcp) {
+	try { release?.(); } finally { await mcp?.close(); }
+}
+
+async function retireSession(entry, release) {
+	try { entry.session.dispose(); } finally { await closeSessionResources(release, entry.mcp); }
 }
 
 const methodNotFound = () => new RequestError("Method is unavailable in Codey ACP.", -32601);
@@ -99,11 +130,11 @@ function sessionOptions(model, thinking, catalog) {
 	} };
 }
 
-function setupDiscovery(catalog, initialModel) {
+function setupDiscovery(catalog, initialModel, runtime, signal) {
 	// Keep only metadata and an ephemeral ID. The probe has no AgentSession or workspace handle.
 	const byId = new Map(catalog.map((item) => [item.id, item]));
 	let state;
-	return (method, params) => {
+	return async (method, params) => {
 		switch (method) {
 			case "session/new": {
 				if (typeof params.cwd !== "string" || !isAbsolute(params.cwd) ||
@@ -113,7 +144,7 @@ function setupDiscovery(catalog, initialModel) {
 					throw new RequestError("Model discovery cannot use MCP servers or additional workspace directories.");
 				}
 				const model = (initialModel && byId.get(modelId(initialModel))) ?? catalog[0];
-				if (!model) throw new RequestError("No model available. Sign in with /login in ordinary Codey and refresh this provider.", -32000);
+				if (!model) throw await emptyCatalogError(runtime, signal);
 				state = { id: randomUUID(), model, thinking: model.thinking };
 				return { sessionId: state.id, ...sessionOptions(model, state.thinking, catalog) };
 			}
@@ -321,7 +352,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		return active.session;
 	}
 
-	function checkSetup(params) {
+	async function checkSetup(params) {
 		let cwd = params.cwd;
 		if (strictBot && typeof cwd === "string" && isAbsolute(cwd)) {
 			try { cwd = realpathSync(cwd); } catch { cwd = undefined; }
@@ -347,8 +378,9 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			(!Array.isArray(params.additionalDirectories) || params.additionalDirectories.length)) {
 			throw new RequestError("Additional workspace directories are unavailable in Codey ACP.");
 		}
-		if (!available().length && !(model && runtime.hasConfiguredAuth(model.provider))) {
-			throw new RequestError("No model available. Sign in with /login in ordinary Codey and reopen this ACP connection.", -32000);
+		if (!available().length) {
+			if (!model) throw await emptyCatalogError(runtime, startup.signal);
+			await requireSelectedModel(runtime, model, startup.signal);
 		}
 		return servers;
 	}
@@ -372,40 +404,40 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	}
 
 	async function attach(id, servers) {
-		const sameSession = id !== undefined && id === active?.id;
+		const previous = active;
+		const sameSession = id !== undefined && id === previous?.id;
 		if (sameSession && !strictBot) {
-			if (active.permission) active.permission.mode = supervised;
+			if (previous.permission) previous.permission.mode = supervised;
 			return;
 		}
-		let mcp;
-		if (strictBot) {
-			try { mcp = await connectBotMcp(servers, startup.signal); }
-			catch (error) { throw new RequestError(error.message, -32000); }
-		}
+		const mcp = strictBot ? await connectBotMcp(servers, startup.signal) : undefined;
 		let file;
 		try {
 			try {
-				file = sameSession ? { manager: active.session.sessionManager, release: active.release } : open(id);
+				file = sameSession ? { manager: previous.session.sessionManager, release: previous.release } : open(id);
 			} catch (error) {
 				if (error instanceof SandboxRpcResumeError) throw new RequestError(error.message);
 				throw new RequestError("The saved Codey ACP session could not be opened safely.");
 			}
 			// Never restore a saved escalation; the explicit launch determines the ceiling.
 			const permission = !hasPermissions ? undefined : {
-				mode: extendedPermissions && sameSession ? active.permission.mode : launchMode,
+				mode: extendedPermissions && sameSession ? previous.permission.mode : launchMode,
 			};
 			const plan = file.planCapable ? nativePlanSession(file.manager) : undefined;
+			const sessionId = basename(file.manager.getSessionFile());
 			const { session } = await createSession(file.manager, id === undefined ? model : undefined, permission,
 				formSupported ? presentQuestion : undefined, plan ? () => turn?.planHandoff : undefined,
 				mcp?.tools, strictBot ? () => turn?.skillGuidance : undefined, approvalGate?.execute);
-			active?.session.dispose();
-			if (!sameSession) active?.release();
-			await active?.mcp?.close();
-			active = { session, release: file.release, id: basename(file.manager.getSessionFile()), permission, plan, mcp };
+			active = { session, release: file.release, id: sessionId, permission, plan, mcp };
 		} catch (error) {
-			if (!sameSession) file?.release();
-			await mcp?.close();
+			try { await closeSessionResources(sameSession ? undefined : file?.release, mcp); }
+			catch { console.error("Codey ACP: could not clean up the failed session setup."); }
 			throw error;
+		}
+		if (previous) {
+			// The new session owns a reused lock. A retirement failure cannot undo the switch.
+			try { await retireSession(previous, sameSession ? undefined : previous.release); }
+			catch { console.error("Codey ACP: could not fully retire the previous session."); }
 		}
 	}
 
@@ -525,9 +557,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				const task = action ?? text;
 				if (action === null && /^[\/!@]/.test(task)) throw new RequestError("This command is unavailable in Plan mode.");
 				if (task.length > planTextLimit) throw new RequestError("Invalid or oversized Plan prompt.");
-				if (task && (!session.model || !runtime.hasConfiguredAuth(session.model.provider))) {
-					throw new RequestError("Select a configured model before planning.", -32000);
-				}
+				if (task) await requireSelectedModel(runtime, session.model, startup.signal);
 				if (!plan.active) {
 					plan.enter();
 					emit("Plan mode · read-only. Describe the task or ask a question.\n\n");
@@ -599,9 +629,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		} else if (!text.trim() || /^[\s]*[!/]/.test(text) || text.includes("\0")) {
 			throw new RequestError("Send a text prompt or /review. Other slash commands and manual shell commands are unavailable.");
 		}
-		if (!session.model || !runtime.hasConfiguredAuth(session.model.provider)) {
-			throw new RequestError("Select a configured model or sign in with /login in ordinary Codey.", -32000);
-		}
+		await requireSelectedModel(runtime, session.model, startup.signal);
 		if (showReviewMenu) return interactiveReview(session.model);
 		if (review) return reviewChanges(review, session.model);
 		const selection = skillSelection(request, parts, isT3);
@@ -738,7 +766,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			}
 			if (metadataOnly) {
 				const catalog = modelCatalog(prepared.runtime.getAvailableSnapshot(), prepared.managedProviders, prepared.defaultThinkingLevel);
-				discovery = setupDiscovery(catalog, prepared.model);
+				discovery = setupDiscovery(catalog, prepared.model, prepared.runtime, startup.signal);
 			} else {
 				({ workspace, runtime, model, createSession, managedProviders, defaultThinkingLevel, runProjectSkill, sandbox } = prepared);
 				open = strictBot ? strictBotAcpSessions(home, workspace, hostAccess ? 4 : strictWritable ? 2 : 1) :
@@ -767,12 +795,12 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			"Codey could not start Seatbelt for this workspace.", -32603);
 		switch (method) {
 			case "session/new": {
-				const servers = checkSetup(params);
+				const servers = await checkSetup(params);
 				await attach(undefined, servers);
 				return { sessionId: active.id, ...config(active.session, true), ...permissionState() };
 			}
 			case "session/load": {
-				const servers = checkSetup(params);
+				const servers = await checkSetup(params);
 				if (typeof params.sessionId !== "string" || !params.sessionId) throw new RequestError("A session ID is required.");
 				await attach(params.sessionId, servers);
 				replay();
@@ -806,8 +834,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		}
 	}
 
-	function failure(id, code, message) {
-		write({ id, error: { code, message } });
+	function failure(id, code, message, data) {
+		write({ id, error: { code, message, ...(data === undefined ? {} : { data }) } });
 	}
 
 	function onFrame(frame) {
@@ -839,10 +867,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				const [, cleanup] = await Promise.allSettled([pending, sandbox.close()]);
 				const session = active;
 				active = undefined;
-				try { session.session.dispose(); } finally {
-					session.release();
-					await session.mcp.close();
-				}
+				await retireSession(session, session.release);
 				if (cleanup.status === "rejected") throw cleanup.reason;
 			})().then(() => write({ id, result: {} }), () => failure(id, -32603, "Could not close strict host access."));
 			return;
@@ -868,8 +893,14 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				});
 				update(result.sessionId ?? active.id, { sessionUpdate: "available_commands_update", availableCommands });
 			},
-			(error) => error instanceof RequestError ? failure(id, error.code, error.message) :
-				failure(id, -32603, "The Codey ACP operation failed."),
+			(error) => {
+				if (closing) return;
+				if (error instanceof RequestError || error instanceof BotMcpStartupError) {
+					failure(id, error.code, error.message, error.data);
+				} else {
+					failure(id, -32603, "The Codey ACP operation failed.");
+				}
+			},
 		).finally(() => { pending = undefined; });
 	}
 
@@ -883,11 +914,11 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 	} finally {
 		disconnect();
 		await Promise.all([pending, revocation]);
-		try { active?.session.dispose(); } finally {
-			active?.release();
-			await active?.mcp?.close();
+		try {
+			if (active) await retireSession(active, active.release);
+		} finally {
+			stdout.off("error", disconnect);
+			for (const signal of signals) process.off(signal, disconnect);
 		}
-		stdout.off("error", disconnect);
-		for (const signal of signals) process.off(signal, disconnect);
 	}
 }

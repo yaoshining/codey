@@ -17,6 +17,7 @@ fixtures = runpy.run_path(str(Path(__file__).with_name("strict-bot-writable.inte
 Acp, Gateway, commands, setup_home, write_skill, auth, tool, key, prompt = (
     fixtures[name] for name in ("Acp", "WritableGateway", "commands", "setup_home", "write_skill", "auth", "tool", "key", "prompt")
 )
+assert_mcp_startup_error = fixtures["assert_mcp_startup_error"]
 capability = {"protocolVersion": 4, "backend": "darwin-host-managed", "accessScope": "host",
               "permissionSemantics": "host_full_access", "mcpIsolation": "gateway_only", "skillsIsolation": "allowlist_only",
               "hostNetwork": "allow", "localDevices": "allow"}
@@ -182,9 +183,17 @@ def run(binary, adb=None):
             print("ATTESTATION: " + json.dumps(initialize(client), separators=(",", ":")))
             for route in ([], [{**gateway, "type": "stdio", "command": "/usr/bin/false"}],
                           *[[{**gateway, "url": url}] for url in (base + "/ambient", base + "/mcp/up/x/../fixture",
-                            base + "/mcp/up/fixture?query=wrong", "http://localhost/mcp", base + "/mcp")]):
-                client.request("session/new", cwd=str(workspace), mcpServers=route, succeeds=False)
-            assert Gateway.gateway_requests and {path for path, *_ in Gateway.gateway_requests} == {"/mcp"}, Gateway.gateway_requests
+                            base + "/mcp/up/fixture?query=wrong", "http://localhost/mcp")]):
+                assert client.request("session/new", cwd=str(workspace), mcpServers=route, succeeds=False)["code"] == -32602
+            assert not Gateway.gateway_requests
+            for path, builtin in (("/mcp", True), ("/mcp/up/fixture", False)):
+                start = len(client.seen)
+                Gateway.startup_failure = (path, "initialize", 503)
+                error = client.request("session/new", **{**connected, "mcpServers": [{**gateway, "url": base + path}]}, succeeds=False)
+                assert_mcp_startup_error(error, "initialize", "http_error", builtin=builtin, http_status=503, retryable=True)
+                assert not any(frame.get("method") == "session/update" for frame in client.seen[start:])
+            assert not Gateway.model_requests
+            Gateway.startup_failure = None
             client.request("session/new", **{**connected, "cwd": str(root)}, succeeds=False)
             sid = client.request("session/new", **connected)["sessionId"]
             assert commands(client) == {"$chosen", "$large", "$project-skills"}

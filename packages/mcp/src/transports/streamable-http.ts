@@ -5,7 +5,6 @@ import {
 	isJsonRpcRequest,
 	isJsonRpcResponse,
 	isObject,
-	JSON_RPC_ERROR_CODES,
 	type JsonRpcErrorObject,
 	type JsonRpcId,
 	type JsonRpcMessage,
@@ -362,8 +361,10 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 			return;
 		}
 		if (type === "text/event-stream" && response.body) {
-			void this.consumeResponseStream(response.body, message.id, signal);
-			return;
+			// The reply completes the send; the server can leave its SSE stream open afterwards.
+			const { promise, resolve, reject } = Promise.withResolvers<void>();
+			void this.consumeResponseStream(response.body, message.id, signal, resolve).then(resolve, reject);
+			return promise;
 		}
 		await discard(response);
 		throw new McpHttpError(response.status, `Unsupported MCP response content type: ${type ?? "missing"}`);
@@ -452,6 +453,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		stream: ReadableStream<Uint8Array>,
 		cursor: StreamCursor,
 		onMessage?: (message: JsonRpcMessage) => void,
+		onInvalidMessage?: (error: unknown) => void,
 	): Promise<void> {
 		await consumeSseStream(stream, {
 			maxEventBytes: this.options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES,
@@ -469,7 +471,8 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 				try {
 					message = parseJsonRpcMessage(JSON.parse(event.data));
 				} catch (error) {
-					this.emitError(error);
+					if (onInvalidMessage) onInvalidMessage(error);
+					else this.emitError(error);
 					return;
 				}
 				onMessage?.(message);
@@ -488,18 +491,30 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		body: ReadableStream<Uint8Array>,
 		requestId: JsonRpcId,
 		signal: AbortSignal | undefined,
+		onReply: () => void,
 	): Promise<void> {
 		const cursor: StreamCursor = { lastEventId: undefined, retryMs: undefined, received: false };
 		let answered = false;
 		const onMessage = (message: JsonRpcMessage) => {
-			if (isJsonRpcResponse(message) && normalizeOwnRequestId(message.id) === requestId) answered = true;
+			if (
+				!answered &&
+				isJsonRpcResponse(message) &&
+				(message.id === requestId ||
+					(typeof requestId === "number" && normalizeOwnRequestId(message.id) === requestId))
+			) {
+				answered = true;
+				onReply();
+			}
 		};
 		let stream: ReadableStream<Uint8Array> | undefined = body;
 		let failure: unknown;
+		let invalidMessage: unknown;
 		for (let attempt = 0; ; ) {
 			if (stream) {
 				try {
-					await this.consumeSse(stream, cursor, onMessage);
+					await this.consumeSse(stream, cursor, onMessage, (error) => {
+						invalidMessage = error;
+					});
 					failure = undefined;
 				} catch (error) {
 					failure = error;
@@ -520,13 +535,18 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 				stream = undefined;
 			}
 		}
-		if (this.closed) return;
-		const reason = failure === undefined ? "stream ended without a response" : toError(failure).message;
-		this.emitMessage({
-			jsonrpc: "2.0",
-			id: requestId,
-			error: { code: JSON_RPC_ERROR_CODES.internalError, message: `MCP response stream failed: ${reason}` },
-		});
+		if (this.closed || signal?.aborted) return;
+		// Reject this send, not the transport or unrelated requests.
+		const cause = failure ?? invalidMessage;
+		const reason = cause === undefined ? "stream ended without a response" : toError(cause).message;
+		const message = `MCP response stream failed: ${reason}`;
+		if (
+			cause === undefined ||
+			(failure !== undefined && !(failure instanceof McpHttpError) && this.isRetryable(failure))
+		) {
+			throw new McpConnectionClosedError(message, { cause });
+		}
+		throw new Error(message, { cause });
 	}
 
 	private startGetStream(): void {

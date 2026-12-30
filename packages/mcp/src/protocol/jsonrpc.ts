@@ -63,8 +63,8 @@ export class McpError extends Error {
 }
 
 export class McpConnectionClosedError extends Error {
-	constructor(message = "MCP connection closed") {
-		super(message);
+	constructor(message = "MCP connection closed", options?: ErrorOptions) {
+		super(message, options);
 		this.name = "McpConnectionClosedError";
 	}
 }

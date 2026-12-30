@@ -108,6 +108,8 @@ Strict Bot 只在通过 Seatbelt 启动检查的 macOS 上运行。它固定为 
 
 新建和恢复时，客户端必须在 `mcpServers` 中明确传入 `type: "http"` 的 MCP 网关；传入空数组则不连接任何 MCP。不读取用户或项目的 MCP 配置和扩展。网关请求由宿主进程发起，不跟随重定向，凭据不传入 Seatbelt。网关撤销权限后，后续调用会失败。
 
+所有 Strict Bot 版本中，`-32010` 表示 MCP 启动失败。即使网关返回 HTTP 401 或 403，也应检查网关连接或授权。`-32000` 表示已确认缺少模型凭据，`-32011` 表示没有可用或已选的模型。MCP 启动错误通过 `serverIndex` 指向请求的 `mcpServers` 数组（从 0 开始）；`serverName` 仅供显示。恢复失败不会替换当前会话，网关恢复后可以重试。
+
 默认不加载任何技能。技能清单是 JSON 数组，例如 `[{"name":"draft-notes","path":"approved/draft-notes/SKILL.md"}]`，相对路径以清单所在目录为准。Codey 只加载清单指定的文件；`$project-skills` 也只显示这份清单。修改清单后重启 ACP 连接，已保存的会话不会重新展开已移除的技能。
 
 需要写入时，只有探测的 `strictWritable` 报告 `protocolVersion: 2`、`status: "supported"` 和 `runtimeModes: ["approval-required"]` 才能启用 v2：

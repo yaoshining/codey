@@ -17,6 +17,7 @@ fixtures = runpy.run_path(str(Path(__file__).with_name("strict-bot.integration.p
 Acp, GatewayAndModel, commands, setup_home, write_skill, auth, tool, key = (
     fixtures[name] for name in ("Acp", "GatewayAndModel", "commands", "setup_home", "write_skill", "auth", "tool", "key")
 )
+assert_mcp_startup_error = fixtures["assert_mcp_startup_error"]
 flags = ["acp", "--strict-bot", "--strict-bot-protocol=2", "--sandbox=workspace-write",
          "--bot-runtime-mode=approval-required"]
 capability = {"protocolVersion": 2, "sandbox": "workspace-write", "backend": "darwin-seatbelt",
@@ -281,8 +282,11 @@ def run(binary):
                 )], {"type": "sse", "url": gateway["url"]}, {"name": "stdio", "command": "/usr/bin/false"}]:
                     assert client.request("session/new", cwd=str(workspace), mcpServers=[invalid], succeeds=False)["code"] == -32602
                 assert not WritableGateway.gateway_requests
-                assert client.request("session/new", cwd=str(workspace), mcpServers=[{**gateway, "url": base + "/mcp"}],
-                                      succeeds=False)["code"] == -32000
+                WritableGateway.startup_failure = ("/mcp", "initialize", 403)
+                error = client.request("session/new", cwd=str(workspace), mcpServers=[{**gateway, "url": base + "/mcp"}],
+                                       succeeds=False)
+                assert_mcp_startup_error(error, "initialize", "http_error", builtin=True, http_status=403)
+                WritableGateway.startup_failure = None
                 assert {request[0] for request in WritableGateway.gateway_requests} == {"/mcp"}
                 assert client.request("session/new", **{**empty, "cwd": str(other)}, succeeds=False)["code"] == -32602
                 assert client.request("session/new", **empty, additionalDirectories=[str(other)], succeeds=False)["code"] == -32602
@@ -291,6 +295,23 @@ def run(binary):
                 for params in ({**empty, "cwd": str(other)}, {**empty, "additionalDirectories": [str(other)]},
                                {**empty, "mcpServers": [{**gateway, "url": base + "/wrong"}]}):
                     assert client.request("session/load", sessionId=sid, **params, succeeds=False)["code"] == -32602
+                saved = sid
+                prompt(client, saved, "Save session before failed MCP load")
+                sid = client.request("session/new", **connected)["sessionId"]
+                assert sid != saved
+                commands(client)
+                WritableGateway.startup_failure = ("/mcp/up/fixture", "tools/list", 503)
+                error = client.request("session/load", sessionId=saved, **connected, succeeds=False)
+                assert_mcp_startup_error(error, "list_tools", "http_error", http_status=503, retryable=True)
+                assert client.request("_" + key + "/setMode", sessionId=sid, mode="approval-required") == {"mode": "approval-required"}
+                assert client.request("_" + key + "/setMode", sessionId=saved, mode="approval-required",
+                                      succeeds=False)["code"] == -32602
+                WritableGateway.startup_failure = None
+                client.request("session/load", sessionId=saved, **connected)
+                commands(client)
+                assert client.request("_" + key + "/setMode", sessionId=sid, mode="approval-required",
+                                      succeeds=False)["code"] == -32602
+                sid = saved
                 archived_git = root / "real-git"
                 git.parent.rename(archived_git)
                 git.parent.symlink_to(archived_git, target_is_directory=True)

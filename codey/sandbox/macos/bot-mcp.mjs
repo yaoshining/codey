@@ -1,7 +1,8 @@
 // Connect only transports explicitly supplied by the strict ACP client. They live on the host.
 import {
-	createMcpToolName, isMcpInputSchemaDeclarable, McpClient, McpError, McpHttpError, McpInitializeRejectedError,
-	normalizeMcpInputSchema, STATELESS_PROTOCOL_VERSION, StreamableHttpTransport, toMcpModelContent,
+	createMcpToolName, isMcpInputSchemaDeclarable, McpAbortError, McpClient, McpConnectionClosedError, McpError,
+	McpHttpError, McpInitializeRejectedError, McpTimeoutError, normalizeMcpInputSchema, STATELESS_PROTOCOL_VERSION,
+	StreamableHttpTransport, toMcpModelContent,
 } from "@earendil-works/pi-mcp";
 import { codeyVersion } from "../../version.mjs";
 
@@ -74,6 +75,84 @@ function toolFailure(error) {
 	}] };
 }
 
+const secretHeaderNames = new Set([
+	"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key", "x-auth-token",
+	"x-access-token", "x-session-id", "mcp-session-id", "x-csrf-token", "x-xsrf-token",
+]);
+const secretName = /authorization|cookie|token|secret|password|passwd|credential|bearer|apikey|privatekey|sessionid|(?:^|[._-])(?:sk|pk|gh[pousr]|github_pat|glpat|xox[a-z]?)[._-]/i;
+
+function safeExternalName(server) {
+	const { name, headers } = server;
+	if (typeof name !== "string" || name.trim() !== name || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/.test(name)) return "external-mcp";
+	const lower = name.toLowerCase();
+	const parts = name.split(/[._-]+/);
+	const compact = parts.join("");
+	if (secretHeaderNames.has(lower) || secretName.test(name) || secretName.test(compact) ||
+		Object.entries(headers ?? {}).some(([key, value]) => lower === key.toLowerCase() || value.includes(name))) return "external-mcp";
+	// Check both individual chunks and the joined slug; punctuation can hide an opaque token.
+	for (const part of [...parts, compact]) {
+		const digits = part.match(/\d/g)?.length ?? 0;
+		const distinct = new Set(part).size;
+		if (part.length >= 24 || digits >= 5 || (part.length >= 10 && distinct >= 9 && digits >= 3) ||
+			(part.length >= 12 && distinct >= 10 && /[a-z]/.test(part) && /[A-Z]/.test(part)) ||
+			(part.length >= 16 && distinct >= 13)) return "external-mcp";
+	}
+	return name;
+}
+const networkTimeout = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+const networkDisconnect = new Set([
+	"ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_SOCKET",
+]);
+
+function startupFailure(error, signal) {
+	if (error instanceof McpInitializeRejectedError) {
+		const fallback = startupFailure(error.discoverError, signal);
+		return fallback.reason === "protocol_error" ? startupFailure(error.rejection, signal) : fallback;
+	}
+	// Undici reports socket errors in the cause of a TypeError, not in the top-level error code.
+	for (let current = error; current instanceof Error; current = current.cause) {
+		if (current instanceof McpHttpError && Number.isInteger(current.status) && current.status >= 300 && current.status <= 599) {
+			const httpStatus = current.status;
+			return { reason: "http_error", httpStatus, retryable: httpStatus === 408 || httpStatus === 429 || httpStatus >= 500 };
+		}
+		if (current instanceof McpTimeoutError || networkTimeout.has(current.code) ||
+			(current instanceof DOMException && current.name === "TimeoutError") ||
+			(current instanceof McpAbortError && signal.reason?.name === "TimeoutError")) {
+			return { reason: "timeout", retryable: true };
+		}
+		if (current instanceof McpConnectionClosedError) {
+			// A socket close can carry a more specific timeout as its cause.
+			const cause = startupFailure(current.cause, signal);
+			return cause.reason === "protocol_error" ? { reason: "disconnected", retryable: true } : cause;
+		}
+		if (networkDisconnect.has(current.code)) return { reason: "disconnected", retryable: true };
+		if (current instanceof AggregateError) {
+			for (const cause of current.errors) {
+				const failure = startupFailure(cause, signal);
+				if (failure.reason !== "protocol_error") return failure;
+			}
+		}
+	}
+	return { reason: "protocol_error", retryable: false };
+}
+
+export class BotMcpStartupError extends Error {
+	constructor(server, serverIndex, stage, error, signal) {
+		super("Could not connect to MCP server.");
+		this.name = "BotMcpStartupError";
+		this.code = -32010;
+		const isBuiltinGateway = URL.parse(server.endpoint)?.pathname === "/mcp";
+		this.data = {
+			kind: "mcp_startup_failed",
+			serverIndex,
+			serverName: isBuiltinGateway ? "t3-code" : safeExternalName(server),
+			isBuiltinGateway,
+			stage,
+			...(stage === "tool_validation" ? { reason: "tool_validation_failed", retryable: false } : startupFailure(error, signal)),
+		};
+	}
+}
+
 export async function connectBotMcp(servers, signal) {
 	let discoverySignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
 	const clients = [];
@@ -81,11 +160,13 @@ export async function connectBotMcp(servers, signal) {
 	const names = new Set();
 	const close = async () => { await Promise.allSettled(clients.map((client) => client.close())); };
 	try {
-		for (const { name, endpoint, headers } of servers) {
-			const client = new McpClient({ name: "Codey", version: codeyVersion, requestTimeoutMs: timeoutMs });
-			clients.push(client);
+		for (const [serverIndex, server] of servers.entries()) {
+			const { name, endpoint, headers } = server;
+			let stage = "connect";
 			try {
 				discoverySignal.throwIfAborted();
+				const client = new McpClient({ name: "Codey", version: codeyVersion, requestTimeoutMs: timeoutMs });
+				clients.push(client);
 				const transport = new StreamableHttpTransport({
 					url: endpoint, headers, openGetStream: false, maxMessageBytes: 1024 * 1024,
 					reconnect: { maxRetries: 0 },
@@ -96,10 +177,13 @@ export async function connectBotMcp(servers, signal) {
 						return fetch(url, { ...init, redirect: "error", credentials: "omit", signal: deadline });
 					},
 				});
+				stage = "initialize";
 				const initialized = await client.connect(transport);
 				// The stateless client can automatically reissue tools/call on a header mismatch.
 				if (initialized.protocolVersion === STATELESS_PROTOCOL_VERSION) throw new Error("MCP initialize is required.");
+				stage = "list_tools";
 				const listed = await client.listTools({ signal: discoverySignal, maxTools: maxTools - tools.length });
+				stage = "tool_validation";
 				for (const tool of listed) {
 					const exposedName = createMcpToolName(name, tool.name, (candidate) => names.has(candidate));
 					if (names.has(exposedName) || !isMcpInputSchemaDeclarable(tool.inputSchema)) {
@@ -122,7 +206,8 @@ export async function connectBotMcp(servers, signal) {
 					});
 				}
 			} catch (error) {
-				throw new Error(`Could not initialize or list tools for MCP gateway ${name}${status(error)}.`);
+				signal.throwIfAborted();
+				throw new BotMcpStartupError(server, serverIndex, stage, error, discoverySignal);
 			}
 		}
 		discoverySignal = undefined;
