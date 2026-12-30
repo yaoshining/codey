@@ -24,13 +24,13 @@ rpc_message_secret = "secret-sentinel-rpc-message"
 rpc_data_secret = "secret-sentinel-rpc-data"
 
 
-def assert_mcp_startup_error(error, stage, reason, *, server_name="gateway", builtin=False,
+def assert_mcp_startup_error(error, stage, reason, *, server_name="gateway", server_index=0, builtin=False,
                              http_status=None, retryable=False, secrets=()):
     payload = json.dumps(error)
     for secret in (auth, body_secret, rpc_message_secret, rpc_data_secret, *secrets):
         assert secret not in payload, "ACP error leaked a fixture sentinel"
-    data = {"kind": "mcp_startup_failed", "serverName": server_name, "isBuiltinGateway": builtin,
-            "stage": stage, "reason": reason, "retryable": retryable}
+    data = {"kind": "mcp_startup_failed", "serverIndex": server_index, "serverName": "t3-code" if builtin else server_name,
+            "isBuiltinGateway": builtin, "stage": stage, "reason": reason, "retryable": retryable}
     if http_status is not None:
         data["httpStatus"] = http_status
     assert error == {"code": -32010, "message": "Could not connect to MCP server.", "data": data}, error
@@ -309,7 +309,7 @@ def run(binary):
                 for status in (503, 502, 401, 403):
                     handler.startup_failure = (private_path, "initialize", status)
                     error = client.request("session/new", **{**empty, "mcpServers": [private]}, succeeds=False)
-                    assert_mcp_startup_error(error, "initialize", "http_error", server_name="unknown", http_status=status,
+                    assert_mcp_startup_error(error, "initialize", "http_error", server_name="external-mcp", http_status=status,
                                              retryable=status >= 500,
                                              secrets=(name_secret, path_secret, query_secret, header_secret, private["url"]))
                     path, method, _, authorization = handler.gateway_requests[-1]

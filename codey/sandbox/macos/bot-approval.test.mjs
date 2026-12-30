@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import { McpClient, McpConnectionClosedError, McpError, McpHttpError, McpInitializeRejectedError, McpTimeoutError } from "@earendil-works/pi-mcp";
+import { runSandboxAcp } from "./acp.mjs";
 import { botApprovalGate, needsBotApproval } from "./bot-approval.mjs";
 import { BotMcpStartupError, connectBotMcp } from "./bot-mcp.mjs";
 
@@ -107,7 +112,7 @@ test("classifies startup failures without disclosing upstream messages or data",
 			assert.equal(failure.code, -32010);
 			assert.equal(failure.message, "Could not connect to MCP server.");
 			assert.deepEqual(failure.data, {
-				kind: "mcp_startup_failed", serverName: "fixture", isBuiltinGateway: true, stage: "initialize", reason, retryable,
+				kind: "mcp_startup_failed", serverIndex: 0, serverName: "t3-code", isBuiltinGateway: true, stage: "initialize", reason, retryable,
 				...(httpStatus === undefined ? {} : { httpStatus }),
 			});
 			return true;
@@ -118,17 +123,23 @@ test("classifies startup failures without disclosing upstream messages or data",
 test("redacts unsafe server names from startup errors", () => {
 	const signal = new AbortController().signal;
 	const names = [
-		"https://localhost/mcp", "local/path", "bad\n", "Authorization", "X-Api-Key", "Bearer-private", "token=private",
-		"key=private", "prefix-sk-secret", "ghp_secret", "glpat-secret", "xoxb-private", "69c07ed74b984f1a956bd0a6",
-		"AKUzPsDJY0dqWM3gNofDAUNfow", "A".repeat(65), undefined,
+		"https://localhost/mcp", "local/path", "bad\n", "-leading", "Authorization", "X-Api-Key", "Cookie", "Set-Cookie",
+		"proxy-authorization", "x-auth-token", "Bearer-private", "token=private", "key=private", "client-secret",
+		"prefix-sk-secret", "ghp_secret", "glpat-secret", "xoxb-private", "69c07ed74b984f1a956bd0a6",
+		"AKUzPsDJY0dqWM3gNofDAUNfow", "Q6mz-f9B_xV3e", "abc123_456def", "A".repeat(41), undefined,
 	];
+	const endpoint = "http://127.0.0.1/mcp/up/external";
 	for (const name of names) {
-		const error = new BotMcpStartupError({ name, endpoint: "http://127.0.0.1/mcp/up/external" }, "connect", new Error(), signal);
-		assert.equal(error.data.serverName, "unknown");
+		const error = new BotMcpStartupError({ name, endpoint }, 2, "connect", new Error(), signal);
+		assert.equal(error.data.serverName, "external-mcp");
+		assert.equal(error.data.serverIndex, 2);
 		assert.equal(error.data.isBuiltinGateway, false);
 	}
-	const error = new BotMcpStartupError({ name: "safe.gateway_1", endpoint: "http://127.0.0.1/mcp" }, "connect", new Error(), signal);
-	assert.equal(error.data.serverName, "safe.gateway_1");
+	const name = "safe.gateway_1";
+	const failure = (server) => new BotMcpStartupError(server, 0, "connect", new Error(), signal).data.serverName;
+	assert.equal(failure({ name, endpoint }), name);
+	assert.equal(failure({ name, endpoint, headers: { authorization: `Bearer ${name}` } }), "external-mcp");
+	assert.equal(failure({ name, endpoint: "http://127.0.0.1/mcp" }), "t3-code");
 });
 
 test("closes every attempted client on tool validation failure and retries with new clients", async (t) => {
@@ -150,7 +161,7 @@ test("closes every attempted client on tool validation failure and retries with 
 	await assert.rejects(connectBotMcp(servers, signal), (error) => {
 		assert.ok(error instanceof BotMcpStartupError);
 		assert.deepEqual(error.data, {
-			kind: "mcp_startup_failed", serverName: "second", isBuiltinGateway: false, stage: "tool_validation",
+			kind: "mcp_startup_failed", serverIndex: 1, serverName: "second", isBuiltinGateway: false, stage: "tool_validation",
 			reason: "tool_validation_failed", retryable: false,
 		});
 		return true;
@@ -163,6 +174,129 @@ test("closes every attempted client on tool validation failure and retries with 
 	assert.equal(new Set(opened).size, 5);
 	await recovered.close();
 	assert.deepEqual(closed, opened);
+});
+
+function acpFixture(t, options) {
+	const input = new PassThrough();
+	const stdout = new PassThrough();
+	let nextId = 0;
+	let receive;
+	const done = runSandboxAcp({
+		...options, input, stdout,
+		wireWrite(line) {
+			const response = JSON.parse(line);
+			if (response.id === nextId) receive(response);
+		},
+	});
+	t.after(async () => { input.end(); await done; });
+	return async (method, params) => {
+		const response = new Promise((resolve) => { receive = resolve; });
+		input.write(JSON.stringify({ jsonrpc: "2.0", id: ++nextId, method, params }) + "\n");
+		const result = await response;
+		await setImmediate();
+		return result;
+	};
+}
+
+for (const metadataOnly of [false, true]) {
+	test(`ACP distinguishes missing credentials from an empty catalog (discovery: ${metadataOnly})`, { timeout: 5000 }, async (t) => {
+		let models = [];
+		let checkedAuth;
+		const home = realpathSync(process.cwd());
+		const workspace = join(home, "codey");
+		const runtime = {
+			getAvailableSnapshot: () => [], getModels: () => models, getProviders: () => [{ id: "fixture" }],
+			getError: () => undefined, hasConfiguredAuth: () => false, checkAuth: async () => checkedAuth,
+		};
+		const request = acpFixture(t, {
+			home,
+			...(metadataOnly ? {} : { allowedSkills: new Map(), permissionCeiling: "read-only" }),
+			prepare: async () => ({ workspace, runtime, managedProviders: new Map() }),
+		});
+		assert.ok((await request("initialize", {
+			protocolVersion: 1, clientInfo: { name: metadataOnly ? "t3-code-provider-test" : "fixture" },
+		})).result);
+		const params = { cwd: workspace, mcpServers: [] };
+		const empty = await request("session/new", params);
+		assert.equal(empty.error.code, -32011);
+		assert.deepEqual(empty.error.data, { kind: "model_unavailable" });
+
+		models = [{ provider: "fixture", id: "model" }];
+		checkedAuth = { type: "api_key" };
+		assert.equal((await request("session/new", params)).error.code, -32011);
+
+		checkedAuth = undefined;
+		const unauthenticated = await request("session/new", params);
+		assert.equal(unauthenticated.error.code, -32000);
+		assert.match(unauthenticated.error.message, /\/login/);
+	});
+}
+
+test("ACP keeps the old session on setup failure and the new session on retirement failure", { timeout: 5000 }, async (t) => {
+	const root = mkdtempSync(join(realpathSync(process.cwd()), ".acp-test-"));
+	const home = join(root, "home");
+	const workspace = join(root, "workspace");
+	mkdirSync(home);
+	mkdirSync(workspace);
+	const opened = [], closed = [], disposed = [];
+	let failSetup = false;
+	let originalPath;
+	let selectedSession;
+	const model = { provider: "fixture", id: "model", name: "Fixture" };
+	t.mock.method(McpClient.prototype, "connect", async function () {
+		opened.push(this);
+		return { protocolVersion: "2025-03-26" };
+	});
+	t.mock.method(McpClient.prototype, "listTools", async () => []);
+	t.mock.method(McpClient.prototype, "close", async function () { closed.push(this); });
+	const blockRelease = (path) => mkdirSync(join(`${path}.lock`, "fixture"));
+	const request = acpFixture(t, {
+		home, allowedSkills: new Map(), permissionCeiling: "read-only",
+		prepare: async () => ({
+			workspace, model, managedProviders: new Map(),
+			runtime: {
+				getAvailableSnapshot: () => [model], hasConfiguredAuth: () => false,
+				getProvider: () => ({ id: model.provider }), checkAuth: async () => undefined,
+			},
+			async createSession(manager) {
+				const path = manager.getSessionFile();
+				originalPath ??= path;
+				if (failSetup) {
+					blockRelease(path);
+					throw new Error("session creation failed");
+				}
+				selectedSession = { sessionManager: manager, model, dispose: () => disposed.push(path) };
+				return { session: selectedSession };
+			},
+		}),
+	});
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	assert.ok((await request("initialize", { protocolVersion: 1 })).result);
+	const params = { cwd: workspace, mcpServers: [{ type: "http", name: "gateway", url: "http://127.0.0.1/mcp" }] };
+	const { result: original } = await request("session/new", params);
+	const selectModel = (sessionId) => request("session/set_config_option", { sessionId, configId: "model", value: "not-found" });
+
+	failSetup = true;
+	assert.equal((await request("session/new", params)).error.code, -32603);
+	assert.deepEqual(disposed, []);
+	assert.deepEqual(closed, [opened[1]]);
+	assert.equal((await selectModel(original.sessionId)).error.message, "Model is unavailable.");
+
+	failSetup = false;
+	blockRelease(originalPath);
+	const { result: replacement } = await request("session/new", params);
+	assert.notEqual(replacement.sessionId, original.sessionId);
+	assert.deepEqual(disposed, [originalPath]);
+	assert.deepEqual(closed, [opened[1], opened[0]]);
+	assert.equal((await selectModel(original.sessionId)).error.message, "Unknown Codey ACP session.");
+	assert.equal((await selectModel(replacement.sessionId)).error.message, "Model is unavailable.");
+
+	const prompt = { sessionId: replacement.sessionId, prompt: [{ type: "text", text: "hello" }] };
+	assert.equal((await request("session/prompt", prompt)).error.code, -32000);
+	selectedSession.model = undefined;
+	const unselected = await request("session/prompt", prompt);
+	assert.equal(unselected.error.code, -32011);
+	assert.deepEqual(unselected.error.data, { kind: "model_unavailable" });
 });
 
 test("strict mode policy separates edits, offline commands and gateway tools", () => {

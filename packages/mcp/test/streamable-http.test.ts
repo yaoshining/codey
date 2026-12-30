@@ -4,6 +4,7 @@ import {
 	LATEST_PROTOCOL_VERSION,
 	type McpAuthRequiredError,
 	McpClient,
+	McpConnectionClosedError,
 	type McpFetch,
 	McpHttpError,
 	McpSessionExpiredError,
@@ -305,7 +306,7 @@ describe("StreamableHttpTransport", () => {
 		await expect(client.callTool("broken")).rejects.toThrow("MCP response stream failed");
 		releaseSlow();
 		expect(await slow).toEqual({ content: [{ type: "text", text: "hello" }] });
-		expect(errors).toHaveLength(1);
+		expect(errors).toEqual([]);
 		await client.close();
 	});
 
@@ -378,6 +379,50 @@ describe("StreamableHttpTransport", () => {
 		expect(errors).toEqual([]);
 		expect(requests.some((entry) => entry.method === "GET")).toBe(false);
 		await client.close();
+	});
+
+	it("completes a generic send at the reply even when the POST SSE stream stays open", async () => {
+		const reply = { jsonrpc: "2.0", id: "1", result: {} };
+		const { url } = await startServer(async (request, response) => {
+			await readBody(request);
+			response.writeHead(200, { "content-type": "text/event-stream" });
+			// No EOF: completion must come from the reply, not from closing the stream.
+			response.write(`data: ${JSON.stringify(reply)}\n\n`);
+		});
+		const transport = new StreamableHttpTransport({ url });
+		const onMessage = vi.fn();
+		transport.onMessage(onMessage);
+		await transport.start();
+		try {
+			await transport.send({ jsonrpc: "2.0", id: "1", method: "ping" });
+			expect(onMessage).toHaveBeenCalledExactlyOnceWith(reply);
+		} finally {
+			await transport.close();
+		}
+	});
+
+	it("rejects a generic send with a typed disconnect when the POST SSE socket breaks before the reply", async () => {
+		const notificationReceived = Promise.withResolvers<void>();
+		const { url } = await startServer(async (request, response) => {
+			await readBody(request);
+			response.writeHead(200, { "content-type": "text/event-stream" });
+			response.write('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n');
+			await notificationReceived.promise;
+			response.destroy();
+		});
+		const transport = new StreamableHttpTransport({ url });
+		const onClose = vi.fn();
+		transport.onClose(onClose);
+		transport.onMessage(() => notificationReceived.resolve());
+		await transport.start();
+		try {
+			await expect(transport.send({ jsonrpc: "2.0", id: 42, method: "ping" })).rejects.toBeInstanceOf(
+				McpConnectionClosedError,
+			);
+			expect(onClose).not.toHaveBeenCalled();
+		} finally {
+			await transport.close();
+		}
 	});
 
 	it("fails a request whose response stream ends without an answer", async () => {

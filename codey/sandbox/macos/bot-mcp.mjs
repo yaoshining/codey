@@ -75,8 +75,30 @@ function toolFailure(error) {
 	}] };
 }
 
-// Treat long base64url-like runs as opaque rather than trying to estimate their entropy.
-const unsafeServerName = /sk-|ghp_|glpat-|xox|bearer|token=|key=|authorization|api[-_.]?key|cookie|(?:auth|access|refresh)[-_.]token|client[-_.]secret|mcp[-_.]session[-_.]id|[a-z0-9_-]{24}/i;
+const secretHeaderNames = new Set([
+	"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key", "x-auth-token",
+	"x-access-token", "x-session-id", "mcp-session-id", "x-csrf-token", "x-xsrf-token",
+]);
+const secretName = /authorization|cookie|token|secret|password|passwd|credential|bearer|apikey|privatekey|sessionid|(?:^|[._-])(?:sk|pk|gh[pousr]|github_pat|glpat|xox[a-z]?)[._-]/i;
+
+function safeExternalName(server) {
+	const { name, headers } = server;
+	if (typeof name !== "string" || name.trim() !== name || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/.test(name)) return "external-mcp";
+	const lower = name.toLowerCase();
+	const parts = name.split(/[._-]+/);
+	const compact = parts.join("");
+	if (secretHeaderNames.has(lower) || secretName.test(name) || secretName.test(compact) ||
+		Object.entries(headers ?? {}).some(([key, value]) => lower === key.toLowerCase() || value.includes(name))) return "external-mcp";
+	// Check both individual chunks and the joined slug; punctuation can hide an opaque token.
+	for (const part of [...parts, compact]) {
+		const digits = part.match(/\d/g)?.length ?? 0;
+		const distinct = new Set(part).size;
+		if (part.length >= 24 || digits >= 5 || (part.length >= 10 && distinct >= 9 && digits >= 3) ||
+			(part.length >= 12 && distinct >= 10 && /[a-z]/.test(part) && /[A-Z]/.test(part)) ||
+			(part.length >= 16 && distinct >= 13)) return "external-mcp";
+	}
+	return name;
+}
 const networkTimeout = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
 const networkDisconnect = new Set([
 	"ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_SOCKET",
@@ -98,9 +120,12 @@ function startupFailure(error, signal) {
 			(current instanceof McpAbortError && signal.reason?.name === "TimeoutError")) {
 			return { reason: "timeout", retryable: true };
 		}
-		if (current instanceof McpConnectionClosedError || networkDisconnect.has(current.code)) {
-			return { reason: "disconnected", retryable: true };
+		if (current instanceof McpConnectionClosedError) {
+			// A socket close can carry a more specific timeout as its cause.
+			const cause = startupFailure(current.cause, signal);
+			return cause.reason === "protocol_error" ? { reason: "disconnected", retryable: true } : cause;
 		}
+		if (networkDisconnect.has(current.code)) return { reason: "disconnected", retryable: true };
 		if (current instanceof AggregateError) {
 			for (const cause of current.errors) {
 				const failure = startupFailure(cause, signal);
@@ -112,15 +137,16 @@ function startupFailure(error, signal) {
 }
 
 export class BotMcpStartupError extends Error {
-	constructor(server, stage, error, signal) {
+	constructor(server, serverIndex, stage, error, signal) {
 		super("Could not connect to MCP server.");
 		this.name = "BotMcpStartupError";
 		this.code = -32010;
+		const isBuiltinGateway = URL.parse(server.endpoint)?.pathname === "/mcp";
 		this.data = {
 			kind: "mcp_startup_failed",
-			serverName: typeof server.name === "string" && /^[a-zA-Z0-9._-]{1,64}$/.test(server.name) &&
-				!unsafeServerName.test(server.name) ? server.name : "unknown",
-			isBuiltinGateway: URL.parse(server.endpoint)?.pathname === "/mcp",
+			serverIndex,
+			serverName: isBuiltinGateway ? "t3-code" : safeExternalName(server),
+			isBuiltinGateway,
 			stage,
 			...(stage === "tool_validation" ? { reason: "tool_validation_failed", retryable: false } : startupFailure(error, signal)),
 		};
@@ -134,7 +160,7 @@ export async function connectBotMcp(servers, signal) {
 	const names = new Set();
 	const close = async () => { await Promise.allSettled(clients.map((client) => client.close())); };
 	try {
-		for (const server of servers) {
+		for (const [serverIndex, server] of servers.entries()) {
 			const { name, endpoint, headers } = server;
 			let stage = "connect";
 			try {
@@ -181,7 +207,7 @@ export async function connectBotMcp(servers, signal) {
 				}
 			} catch (error) {
 				signal.throwIfAborted();
-				throw new BotMcpStartupError(server, stage, error, discoverySignal);
+				throw new BotMcpStartupError(server, serverIndex, stage, error, discoverySignal);
 			}
 		}
 		discoverySignal = undefined;
