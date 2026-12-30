@@ -1,11 +1,14 @@
 """Run the strict-Bot ACP contract against real Seatbelt and local mock endpoints."""
+import base64
 import json
 import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from threading import Thread
@@ -16,12 +19,28 @@ strict = ["acp", "--sandbox=read-only", "--strict-bot"]
 key = "com.github.yaoshining.codey/sessionPermissions"
 auth = "Bearer strict-fixture-credential"
 tool = "mcp__gateway__lookup"
+body_secret = "secret-sentinel-http-body"
+rpc_message_secret = "secret-sentinel-rpc-message"
+rpc_data_secret = "secret-sentinel-rpc-data"
+
+
+def assert_mcp_startup_error(error, stage, reason, *, server_name="gateway", builtin=False,
+                             http_status=None, retryable=False, secrets=()):
+    payload = json.dumps(error)
+    for secret in (auth, body_secret, rpc_message_secret, rpc_data_secret, *secrets):
+        assert secret not in payload, "ACP error leaked a fixture sentinel"
+    data = {"kind": "mcp_startup_failed", "serverName": server_name, "isBuiltinGateway": builtin,
+            "stage": stage, "reason": reason, "retryable": retryable}
+    if http_status is not None:
+        data["httpStatus"] = http_status
+    assert error == {"code": -32010, "message": "Could not connect to MCP server.", "data": data}, error
 
 
 class GatewayAndModel(PermissionsModel):
     model_requests = []
     gateway_requests = []
     rejection = None
+    startup_failure = None
     reject_initialize = False
     oversized_list = False
     allowed_paths = {"/gateway"}
@@ -37,6 +56,28 @@ class GatewayAndModel(PermissionsModel):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         method = request["method"]
         self.gateway_requests.append((self.path, method, request.get("params"), self.headers.get("Authorization")))
+        if self.startup_failure and (self.path, method) == self.startup_failure[:2]:
+            failure = self.startup_failure[2]
+            if isinstance(failure, int):
+                self.send_error(failure, body_secret + " " + self.path + " " + str(self.headers.get("Authorization")))
+            elif failure == "socket-close":
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.close_connection = True
+            elif failure in {"disconnect", "invalid-sse"}:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b": upstream closed without an answer\n\n" if failure == "disconnect"
+                                 else b"data: invalid JSON\n\n")
+            else:
+                assert failure == "rpc"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {
+                    "code": -32603, "message": rpc_message_secret, "data": {"secret": rpc_data_secret},
+                }}).encode())
+            return
         if self.path == self.redirect_path:
             self.send_response(307)
             self.send_header("Location", "/redirect-target")
@@ -166,13 +207,50 @@ def run(binary):
         with ThreadingHTTPServer(("127.0.0.1", 0), GatewayAndModel) as server:
             Thread(target=server.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{server.server_port}"
+            handler = GatewayAndModel
+            gateway = {"name": "gateway", "type": "http", "url": base + "/gateway",
+                       "headers": [{"name": "Authorization", "value": auth}]}
+            empty = {"cwd": str(workspace), "mcpServers": []}
+            connected = {**empty, "mcpServers": [gateway]}
+            missing_home = root / "missing-auth-home"
+            missing_home.mkdir()
+            with Acp(binary, strict, workspace, {**env, "HOME": str(missing_home)}) as client:
+                client.request("initialize", protocolVersion=1)
+                error = client.request("session/new", **connected, succeeds=False)
+                assert error["code"] == -32000 and "/login" in error["message"] and "data" not in error, error
+                assert not handler.gateway_requests and not handler.model_requests
+
+            oauth_home = root / "oauth-home"
+            oauth_agent = oauth_home / ".codey/agent"
+            oauth_agent.mkdir(parents=True, mode=0o700)
+            claim = {"https://api.openai.com/auth": {"chatgpt_account_id": "synthetic-account"}}
+            token = "e30." + base64.urlsafe_b64encode(json.dumps(claim).encode()).decode().rstrip("=") + ".fixture"
+            oauth_file = oauth_agent / "auth.json"
+            oauth_file.write_text(json.dumps({"openai-codex": {
+                "type": "oauth", "access": token, "refresh": "synthetic-refresh",
+                "expires": int(time.time() * 1000) + 3_600_000,
+            }}))
+            oauth_file.chmod(0o600)
+            handler.startup_failure = ("/gateway", "initialize", 503)
+            with Acp(binary, strict, workspace, {**env, "HOME": str(oauth_home)}) as client:
+                client.request("initialize", protocolVersion=1)
+                error = client.request("session/new", **connected, succeeds=False)
+                assert_mcp_startup_error(error, "initialize", "http_error", http_status=503, retryable=True)
+                assert [row[1] for row in handler.gateway_requests] == ["initialize"]
+                handler.startup_failure = None
+                fresh = client.request("session/new", **connected)
+                assert fresh["sessionId"]
+                assert any(option["value"].startswith("openai-codex/") for option in fresh["configOptions"][0]["options"])
+                commands(client)
+            assert not handler.model_requests
+            handler.gateway_requests.clear()
+
             setup_home(home, workspace, base)
             note = workspace / "note.txt"
             note.write_text("WORKSPACE_READ_OK")
             allowed = write_skill(root / "approved", "chosen", "Approved fixture", "ALLOWED_BODY $ARGUMENTS")
             manifest = root / "skills.json"
             manifest.write_text(json.dumps([{"name": "chosen", "path": str(allowed.relative_to(root))}]))
-            handler = GatewayAndModel
             handler.calls = {
                 "read": ("read", {"path": "note.txt"}),
                 "write": ("write", {"path": "note.txt", "content": "no"}),
@@ -182,11 +260,6 @@ def run(binary):
                 "revoked rpc": (tool, {"query": "fixture"}),
                 "revoked result": (tool, {"query": "fixture"}),
             }
-            gateway = {"name": "gateway", "type": "http", "url": base + "/gateway",
-                       "headers": [{"name": "Authorization", "value": auth}]}
-            empty = {"cwd": str(workspace), "mcpServers": []}
-            connected = {**empty, "mcpServers": [gateway]}
-
             def initialize(client):
                 caps = client.request("initialize", protocolVersion=1,
                                       clientInfo={"name": "t3-code-provider-test"})["agentCapabilities"]
@@ -224,9 +297,34 @@ def run(binary):
                 handler.reject_initialize = True
                 start = len(handler.gateway_requests)
                 error = client.request("session/new", **connected, succeeds=False)
-                assert "HTTP 400" in error["message"] and auth not in str(error), error
+                assert_mcp_startup_error(error, "initialize", "http_error", http_status=503, retryable=True)
                 assert [row[1] for row in handler.gateway_requests[start:]] == ["initialize", "server/discover"]
                 handler.reject_initialize = False
+
+                name_secret, path_secret, query_secret = "sk-startup-name-sentinel", "startup-path-sentinel", "startup-query-sentinel"
+                header_secret = "Bearer startup-authorization-sentinel"
+                private_path = f"/{path_secret}?key={query_secret}"
+                private = {**gateway, "name": name_secret, "url": base + private_path,
+                           "headers": [{"name": "Authorization", "value": header_secret}]}
+                for status in (503, 502, 401, 403):
+                    handler.startup_failure = (private_path, "initialize", status)
+                    error = client.request("session/new", **{**empty, "mcpServers": [private]}, succeeds=False)
+                    assert_mcp_startup_error(error, "initialize", "http_error", server_name="unknown", http_status=status,
+                                             retryable=status >= 500,
+                                             secrets=(name_secret, path_secret, query_secret, header_secret, private["url"]))
+                    path, method, _, authorization = handler.gateway_requests[-1]
+                    assert (path, method, authorization) == (private_path, "initialize", header_secret)
+                for failure, reason in (("rpc", "protocol_error"), ("invalid-sse", "protocol_error"),
+                                        ("disconnect", "disconnected"), ("socket-close", "disconnected")):
+                    handler.startup_failure = ("/gateway", "tools/list", failure)
+                    error = client.request("session/new", **connected, succeeds=False)
+                    assert_mcp_startup_error(error, "list_tools", reason, retryable=reason == "disconnected")
+                handler.startup_failure = None
+                assert client.request("session/new", **connected)["sessionId"]
+                commands(client)
+                assert not handler.model_requests
+                print("PASS: missing versus valid OAuth, typed HTTP and discovery failures, sentinel redaction and recovery")
+
                 handler.oversized_list = True
                 start = len(handler.gateway_requests)
                 client.request("session/new", **connected, succeeds=False)
@@ -312,7 +410,7 @@ def run(binary):
                 assert "not in" in prompt(client, sid, "$chosen", succeeds=False)["message"]
                 prompt(client, sid, "after allowlist removal")
                 assert "ALLOWED_BODY" not in str(handler.model_requests[-1]["messages"]) and not mcp_tools()
-            assert set(row[0] for row in handler.gateway_requests) == {"/gateway", "/redirect"}, handler.gateway_requests
+            assert {row[0] for row in handler.gateway_requests} == {"/gateway", "/redirect", private_path}, handler.gateway_requests
             assert "strict-fixture-credential" not in str(handler.model_requests)
             assert "private-gateway-session" not in str(handler.model_requests)
             assert "HIDDEN_" not in str(handler.model_requests)

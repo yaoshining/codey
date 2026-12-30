@@ -14,7 +14,7 @@ import { codeyVersion } from "../../version.mjs";
 import { strictBotCapability, strictWritableCapability, strictPermissionCapability, strictPermissionModes, strictHostCapability } from "../bot-capabilities.mjs";
 import { botApprovalGate, needsBotApproval } from "./bot-approval.mjs";
 import { discoverSkills, loadSkill, maxSkillBytes, projectSkillsCommand } from "./acp-skills.mjs";
-import { connectBotMcp, parseBotGateway, validateBotMcp } from "./bot-mcp.mjs";
+import { BotMcpStartupError, connectBotMcp, parseBotGateway, validateBotMcp } from "./bot-mcp.mjs";
 import { readFrames } from "./jsonl.mjs";
 import { nativePlanSession, parseNativePlan, planDialogueMessage, runNativePlan } from "./plan.mjs";
 import { finalizedQuestionText } from "./questions.mjs";
@@ -377,11 +377,7 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 			if (active.permission) active.permission.mode = supervised;
 			return;
 		}
-		let mcp;
-		if (strictBot) {
-			try { mcp = await connectBotMcp(servers, startup.signal); }
-			catch (error) { throw new RequestError(error.message, -32000); }
-		}
+		const mcp = strictBot ? await connectBotMcp(servers, startup.signal) : undefined;
 		let file;
 		try {
 			try {
@@ -806,8 +802,8 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 		}
 	}
 
-	function failure(id, code, message) {
-		write({ id, error: { code, message } });
+	function failure(id, code, message, data) {
+		write({ id, error: { code, message, ...(data === undefined ? {} : { data }) } });
 	}
 
 	function onFrame(frame) {
@@ -868,8 +864,14 @@ export async function runSandboxAcp({ home, prepare, wireWrite, permissionCeilin
 				});
 				update(result.sessionId ?? active.id, { sessionUpdate: "available_commands_update", availableCommands });
 			},
-			(error) => error instanceof RequestError ? failure(id, error.code, error.message) :
-				failure(id, -32603, "The Codey ACP operation failed."),
+			(error) => {
+				if (closing) return;
+				if (error instanceof RequestError || error instanceof BotMcpStartupError) {
+					failure(id, error.code, error.message, error.data);
+				} else {
+					failure(id, -32603, "The Codey ACP operation failed.");
+				}
+			},
 		).finally(() => { pending = undefined; });
 	}
 

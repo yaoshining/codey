@@ -32,9 +32,14 @@ alias_levels = ["off", "low", "medium", "high", "xhigh", "max"]
 
 
 class Gateway(Model):
+    ignored_mcp_requests = 0
     responses = []
 
     def do_POST(self):
+        if self.path == "/ignored-unavailable-mcp":
+            Gateway.ignored_mcp_requests += 1
+            self.send_error(503)
+            return
         if self.path != "/v1/responses":
             return super().do_POST()
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -399,8 +404,9 @@ def run(binary, t3_fixture=None):
             assert acp.request("session/new", succeeds=False, **setup, additionalDirectories=[str(other)])["code"] == -32602
             result = acp.request("session/new", **{**setup, "mcpServers": [
                 {"name": "ignored", "command": "/bin/sh", "args": ["-c", command], "env": []},
-                {"type": "http", "name": "ignored-http", "url": endpoint + "/probe", "headers": []},
+                {"type": "http", "name": "ignored-http", "url": endpoint + "/ignored-unavailable-mcp", "headers": []},
             ]})
+            assert Gateway.ignored_mcp_requests == 0
             session_id = result["sessionId"]
             assert "/" not in session_id
             assert model_metadata(result) == expected_model_order
