@@ -2,13 +2,16 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { probeBotCapabilities } from "./sandbox/bot-capabilities.mjs";
+import { runUpdateCli } from "./update.mjs";
 
 const t3 = process.argv[2] === "--codey-t3-entry";
 if (t3) process.argv.splice(2, 1);
 const args = process.argv.slice(2);
 const delimiter = args.indexOf("--");
 const options = delimiter < 0 ? args : args.slice(0, delimiter);
-if (args.length === 2 && args[0] === "acp" && args[1] === "--probe-bot-capabilities") {
+if (args[0] === "update") {
+	process.exitCode = await runUpdateCli(args.slice(1), process.argv[1]);
+} else if (args.length === 2 && args[0] === "acp" && args[1] === "--probe-bot-capabilities") {
 	console.log(JSON.stringify(await probeBotCapabilities()));
 } else if (args[0] === "sandbox" || args[0] === "acp" ||
 	options.some((arg) => /^--(?:sandbox|native-auto(?:-plan)?|strict-bot-protocol|bot-access-scope)(?:=|$)/.test(arg))) {

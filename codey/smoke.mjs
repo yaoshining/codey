@@ -17,6 +17,9 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { codeyVersion } from "./version.mjs";
 
+const expectedVersion = process.argv[2];
+if (expectedVersion) assert.equal(codeyVersion, expectedVersion, "Bundled Codey version does not match the release");
+
 const root = fileURLToPath(new URL("..", import.meta.url));
 const temporary = mkdtempSync(join(realpathSync(tmpdir()), "codey-install-check-"));
 const home = join(temporary, "home");

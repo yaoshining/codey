@@ -15,6 +15,11 @@ while [[ -L "$SOURCE" ]]; do
 done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/../.." && pwd)"
 
+if [[ "${1:-}" == update ]]; then
+  unset NODE_OPTIONS NODE_PATH
+  exec node "$REPO_DIR/codey/update.mjs" "$0" "${@:2}"
+fi
+
 if [[ "${1:-}" == sandbox ]]; then
   shift
   unset NODE_OPTIONS NODE_PATH

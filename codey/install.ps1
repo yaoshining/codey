@@ -5,7 +5,8 @@ param(
     [string] $Revision,
     [switch] $NoPathUpdate,
     [string] $ReleaseDirectory,
-    [string] $ReleaseVersion
+    [string] $ReleaseVersion,
+    [string] $ExpectedCheckout
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,10 +43,6 @@ $bin = (Get-Item -LiteralPath $bin).FullName
 # Keep an existing source checkout at the same revision intact.
 $checkout = if ($ReleaseDirectory) { Join-Path $root ('release-' + $Revision) } else { Join-Path $root $Revision }
 if ($ReleaseDirectory -and -not $ReleaseVersion) { throw 'Release version required.' }
-$checkoutItem = Get-Item -LiteralPath $checkout -Force -ErrorAction SilentlyContinue
-if ($checkoutItem -and (-not $checkoutItem.PSIsContainer -or ($checkoutItem.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
-    throw "Refusing to use an unrelated checkout at $checkout."
-}
 $stage = Join-Path $root ('.install-' + [guid]::NewGuid().ToString('N'))
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
@@ -70,40 +67,51 @@ $entries = @(
     @{ Name = 'codey.cmd'; Flag = '' },
     @{ Name = 'codey-t3.cmd'; Flag = ' --codey-t3-entry' }
 )
-foreach ($name in @('codey.cmd', 'codey-t3.cmd', 'codey-bootstrap.mjs', '.codey-current.json')) {
-    $path = Join-Path $bin $name
-    $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
-    if ($item -and ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
-        throw "Refusing to replace $path."
-    }
-}
-foreach ($entry in $entries) {
-    $path = Join-Path $bin $entry.Name
-    if ([IO.File]::Exists($path) -and [IO.File]::ReadAllText($path) -cne (Get-Launcher $entry.Flag)) {
-        throw "Refusing to replace an unrelated command at $path."
-    }
-}
-$bootstrap = Join-Path $bin 'codey-bootstrap.mjs'
-if ([IO.File]::Exists($bootstrap) -and
-    -not [IO.File]::ReadAllText($bootstrap).StartsWith('// Codey Windows installer managed bootstrap.')) {
-    throw "Refusing to replace an unrelated file at $bootstrap."
-}
-$pointer = Join-Path $bin '.codey-current.json'
-if ([IO.File]::Exists($pointer)) {
-    $previous = [IO.File]::ReadAllText($pointer) | ConvertFrom-Json
-    $rootPattern = '^' + [Regex]::Escape($root.TrimEnd([IO.Path]::DirectorySeparatorChar)) +
-        '[\\/](release-)?[0-9a-f]{40}$'
-    if ($previous.format -ne 'codey-install-v1' -or $previous.checkout -notmatch $rootPattern) {
-        throw "Refusing to replace an unrelated installation pointer at $pointer."
-    }
-}
+$lockPath = Join-Path $root '.codey-install.lock'
+try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
+catch { throw "Cannot acquire $lockPath. Another Codey installation may be running. $($_.Exception.Message)" }
 try {
+    $checkoutItem = Get-Item -LiteralPath $checkout -Force -ErrorAction SilentlyContinue
+    if ($checkoutItem -and (-not $checkoutItem.PSIsContainer -or ($checkoutItem.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+        throw "Refusing to use an unrelated checkout at $checkout."
+    }
+    foreach ($name in @('codey.cmd', 'codey-t3.cmd', 'codey-bootstrap.mjs', '.codey-current.json')) {
+        $path = Join-Path $bin $name
+        $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+        if ($item -and ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+            throw "Refusing to replace $path."
+        }
+        if ($ExpectedCheckout -and -not $item) { throw "Missing managed launcher file: $path." }
+    }
+    foreach ($entry in $entries) {
+        $path = Join-Path $bin $entry.Name
+        if ([IO.File]::Exists($path) -and [IO.File]::ReadAllText($path) -cne (Get-Launcher $entry.Flag)) {
+            throw "Refusing to replace an unrelated command at $path."
+        }
+    }
+    $bootstrap = Join-Path $bin 'codey-bootstrap.mjs'
+    if ([IO.File]::Exists($bootstrap) -and
+        -not [IO.File]::ReadAllText($bootstrap).StartsWith('// Codey Windows installer managed bootstrap.')) {
+        throw "Refusing to replace an unrelated file at $bootstrap."
+    }
+    $pointer = Join-Path $bin '.codey-current.json'
+    if ([IO.File]::Exists($pointer)) {
+        $previous = [IO.File]::ReadAllText($pointer) | ConvertFrom-Json
+        $rootPattern = '^' + [Regex]::Escape($root.TrimEnd([IO.Path]::DirectorySeparatorChar)) +
+            '[\\/](release-)?[0-9a-f]{40}$'
+        if ($previous.format -ne 'codey-install-v1' -or $previous.checkout -notmatch $rootPattern) {
+            throw "Refusing to replace an unrelated installation pointer at $pointer."
+        }
+        if ($ExpectedCheckout -and (-not $ReleaseDirectory -or $previous.checkout -ne $ExpectedCheckout)) {
+            throw 'The active Codey checkout changed. Run codey update again from the active release.'
+        }
+    }
     if (-not (Test-Path -LiteralPath $checkout)) {
         New-Item -ItemType Directory -Path $stage | Out-Null
         if ($ReleaseDirectory) {
             Get-ChildItem -LiteralPath $ReleaseDirectory -Force | Copy-Item -Destination $stage -Recurse -Force
             Invoke-Checked node.exe @((Join-Path $stage 'codey/release-bundle.mjs'), 'verify', $stage, $ReleaseVersion, $Revision)
-            Invoke-Checked node.exe @((Join-Path $stage 'codey/smoke.mjs'))
+            Invoke-Checked node.exe @((Join-Path $stage 'codey/smoke.mjs'), $ReleaseVersion)
         } else {
             Invoke-Checked git.exe @('init', '-q', $stage)
             Invoke-Checked git.exe @('-C', $stage, 'fetch', '--quiet', '--depth', '1', 'https://github.com/yaoshining/codey.git', $Revision)
@@ -129,7 +137,7 @@ try {
         if ($ReleaseDirectory) {
             try {
                 Invoke-Checked node.exe @((Join-Path $checkout 'codey/release-bundle.mjs'), 'verify', $checkout, $ReleaseVersion, $Revision)
-                Invoke-Checked node.exe @((Join-Path $checkout 'codey/smoke.mjs'))
+                Invoke-Checked node.exe @((Join-Path $checkout 'codey/smoke.mjs'), $ReleaseVersion)
             } catch {
                 # Remove only this newly created, unselected checkout. Unlink junctions first.
                 foreach ($link in $release.windowsLinks) {
@@ -153,18 +161,34 @@ try {
             $actual = & git.exe -C $checkout rev-parse HEAD
             if ($LASTEXITCODE -ne 0 -or $actual -cne $Revision) { throw "Unexpected revision at $checkout." }
         }
-        Invoke-Checked node.exe @((Join-Path $checkout 'codey\smoke.mjs'))
+        $smokeArgs = @((Join-Path $checkout 'codey\smoke.mjs'))
+        if ($ReleaseDirectory) { $smokeArgs += $ReleaseVersion }
+        Invoke-Checked node.exe $smokeArgs
     }
-    $bootstrapSource = Join-Path $checkout 'codey\windows-bootstrap.mjs'
-    Write-Atomic $bootstrap ([IO.File]::ReadAllText($bootstrapSource))
-    foreach ($entry in $entries) {
-        $path = Join-Path $bin $entry.Name
-        if (-not [IO.File]::Exists($path)) { Write-Atomic $path (Get-Launcher $entry.Flag) }
+    # Self-update keeps the installed launchers and commits by swapping only the pointer.
+    if ($ExpectedCheckout) {
+        $selected = [IO.File]::ReadAllText($pointer) | ConvertFrom-Json
+        if ($selected.format -ne 'codey-install-v1' -or $selected.checkout -ne $ExpectedCheckout) {
+            throw 'The active Codey checkout changed. Run codey update again from the active release.'
+        }
+    } else {
+        $bootstrapSource = Join-Path $checkout 'codey\windows-bootstrap.mjs'
+        Write-Atomic $bootstrap ([IO.File]::ReadAllText($bootstrapSource))
+        foreach ($entry in $entries) {
+            $path = Join-Path $bin $entry.Name
+            if (-not [IO.File]::Exists($path)) { Write-Atomic $path (Get-Launcher $entry.Flag) }
+        }
     }
     Write-Atomic $pointer (@{ format = 'codey-install-v1'; checkout = $checkout } | ConvertTo-Json -Compress)
 } finally {
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    try {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    } finally {
+        $lock.Dispose()
+        [IO.File]::Delete($lockPath)
+    }
 }
+if ($ExpectedCheckout) { return }
 if (-not $NoPathUpdate) {
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if ($bin -notin ($userPath -split ';')) {

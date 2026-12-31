@@ -665,6 +665,16 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		process.exit(1);
 	}
 	const args = agentDirArg.args;
+	const branding = options?.branding;
+	const commandName = branding?.commandName;
+	const isCodey = commandName === "codey";
+	// The Codey launcher handles self-update before Pi starts. Do not fall back
+	// to Pi's update path if the launcher was bypassed or an option came first.
+	if (isCodey && args[0] === "update") {
+		console.error("Invoke the managed launcher as codey update [--check], without preceding options.");
+		process.exitCode = 2;
+		return;
+	}
 	// Taken in every mode, before anything starts a child process: pi reports its own resume command, and
 	// shells, editors and extension processes it starts must not replace it or register commands that later
 	// run with the user's rights (OSC 7577).
@@ -672,9 +682,6 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	// Commands and startup selectors can load user-authored themes before runtime creation.
 	setThemeJsonValidator(validateThemeJson);
 	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
-	const branding = options?.branding;
-	const commandName = branding?.commandName;
-	const isCodey = commandName === "codey";
 	const projectTrustDescription = branding?.projectTrustDescription;
 	const offlineMode = args.includes("--offline") || isTruthyEnvFlag(process.env.PI_OFFLINE);
 	if (offlineMode) {
@@ -710,10 +717,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 
 	if (await handlePackageCommand(args, { extensionFactories, commandName, projectTrustDescription })) {
 		const exitCode = process.exitCode ?? 0;
-		if (process.platform === "win32" && exitCode === 0 && args[0] === "update") {
+		if (process.platform === "win32" && exitCode === 0 && args[0] === (isCodey ? "update-resources" : "update")) {
 			// We normally prefer process.exit(0) for package commands so bad extensions cannot keep
 			// one-shot commands alive. On Windows, Node can assert after fetch() if process.exit(0)
-			// runs during teardown; let successful `pi update` drain naturally instead.
+			// runs during teardown; let successful update commands drain naturally instead.
 			// https://github.com/nodejs/node/issues/56645
 			return;
 		}

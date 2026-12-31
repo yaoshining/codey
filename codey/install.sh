@@ -29,10 +29,24 @@ if [[ -n "${CODEY_RELEASE_DIR:-}" ]]; then
   [[ "$CODEY_RELEASE_DIR" = /* && -d "$CODEY_RELEASE_DIR" && -n "${CODEY_RELEASE_VERSION:-}" ]] || fail "A release payload directory and version are required."
   CHECKOUT="$INSTALL_DIR/release-$REVISION"
 fi
-[[ ! -L "$CHECKOUT" ]] || fail "Refusing a symlinked checkout: $CHECKOUT"
 ENTRY="$BIN_DIR/codey"
 T3_ENTRY="$BIN_DIR/codey-t3"
+EXPECTED_CHECKOUT="${CODEY_EXPECTED_CHECKOUT:-}"
 
+LOCK="$INSTALL_DIR/.codey-install.lock"
+mkdir "$LOCK" 2>/dev/null || fail "Cannot acquire $LOCK. Another Codey installation may be running."
+STAGE=
+LAUNCH_STAGE=
+cleanup() {
+  if [[ -n "$LAUNCH_STAGE" ]]; then rm -rf "$LAUNCH_STAGE"; fi
+  if [[ -n "$STAGE" ]]; then rm -rf "$STAGE"; fi
+  rmdir "$LOCK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
+
+[[ ! -L "$CHECKOUT" ]] || fail "Refusing a symlinked checkout: $CHECKOUT"
 # Only replace links created for a Codey checkout in this installation directory.
 if [[ -e "$ENTRY" || -L "$ENTRY" ]]; then
   [[ -L "$ENTRY" ]] || fail "Refusing to overwrite $ENTRY; choose another CODEY_BIN_DIR."
@@ -47,13 +61,21 @@ if [[ -e "$T3_ENTRY" || -L "$T3_ENTRY" ]]; then
   [[ -L "$T3_ENTRY" && "$(readlink "$T3_ENTRY")" == codey ]] || fail "Refusing to overwrite $T3_ENTRY; choose another CODEY_BIN_DIR."
 fi
 
+check_expected_checkout() {
+  if [[ -n "$EXPECTED_CHECKOUT" ]]; then
+    [[ -n "${CODEY_RELEASE_DIR:-}" && -L "$ENTRY" && "$(readlink "$ENTRY")" = "$EXPECTED_CHECKOUT/codey/bin/codey" &&
+      -L "$T3_ENTRY" && "$(readlink "$T3_ENTRY")" = codey ]] ||
+      fail 'The active Codey checkout or launcher changed. Run codey update again from the active release.'
+  fi
+}
+check_expected_checkout
+
 STAGE="$(mktemp -d "$INSTALL_DIR/.install.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
 
 # Hide internal success summaries, but surface both streams on failure.
 run_install_check() {
   local status
-  if node "$1" > "$STAGE/check-output"; then
+  if node "$@" > "$STAGE/check-output"; then
     return 0
   else
     status=$?
@@ -71,7 +93,7 @@ if [[ -e "$CHECKOUT" ]]; then
   else
     [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" = "$REVISION" ]] || fail "Existing checkout has a different revision: $CHECKOUT"
   fi
-  run_install_check "$CHECKOUT/codey/smoke.mjs"
+  run_install_check "$CHECKOUT/codey/smoke.mjs" "${CODEY_RELEASE_DIR:+$CODEY_RELEASE_VERSION}"
 else
   if [[ -n "${CODEY_RELEASE_DIR:-}" ]]; then
     mkdir "$STAGE/checkout"
@@ -107,15 +129,19 @@ else
     (cd "$STAGE/checkout" && npm ci --ignore-scripts --no-audit --no-fund)
     run_install_check "$STAGE/checkout/codey/hydrate-model-data.mjs"
   fi
-  run_install_check "$STAGE/checkout/codey/smoke.mjs"
+  run_install_check "$STAGE/checkout/codey/smoke.mjs" "${CODEY_RELEASE_DIR:+$CODEY_RELEASE_VERSION}"
   mv "$STAGE/checkout" "$CHECKOUT"
 fi
 
-ln -s "$CHECKOUT/codey/bin/codey" "$STAGE/codey"
-if [[ ! -L "$T3_ENTRY" ]]; then
+# Stage the new link on the bin filesystem so even a split install uses rename, not copy.
+LAUNCH_STAGE="$(mktemp -d "$BIN_DIR/.codey-entry.XXXXXX")"
+ln -s "$CHECKOUT/codey/bin/codey" "$LAUNCH_STAGE/codey"
+check_expected_checkout
+if [[ -z "$EXPECTED_CHECKOUT" && ! -L "$T3_ENTRY" ]]; then
   ln -s codey "$T3_ENTRY"
 fi
-mv -f "$STAGE/codey" "$ENTRY"
+mv -f "$LAUNCH_STAGE/codey" "$ENTRY"
+if [[ -n "$EXPECTED_CHECKOUT" ]]; then exit 0; fi
 
 # zsh is the default macOS shell. Bash login and interactive shells read different files.
 # %q quotes spaces and shell metacharacters for both Bash and zsh.
