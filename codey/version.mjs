@@ -1,1 +1,1 @@
-export const codeyVersion = "0.2.2";
+export const codeyVersion = "0.3.0";

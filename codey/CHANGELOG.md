@@ -2,7 +2,11 @@
 
 Codey has its own [Semantic Versioning](https://semver.org/) independently of the embedded Pi runtime. `codey --version` displays the Codey version; `codey --pi-version` displays the pinned Pi version. Releases use `codey-vMAJOR.MINOR.PATCH` tags. Increment PATCH for compatible fixes, MINOR for meaningful new capabilities (including incompatible changes while 0.x), and MAJOR for stable breaking changes. Update `codey/version.mjs` and this changelog together before tagging. Never overwrite a released tag or asset.
 
-## Unreleased
+## 0.3.0
+
+### Security
+
+- Update bundled production WebSocket and glob-matching dependencies (`ws` 8.23.4, `minimatch` 11.0.25, `@isaacs/nonrecursive-glob-match` 1.1.14, `brace-expansion` 5.1.6) to address upstream denial-of-service advisories; regenerate both locked dependency trees.
 
 ### Added
 
