@@ -8,6 +8,10 @@ Codey has its own [Semantic Versioning](https://semver.org/) independently of th
 
 - Strict Bot ACP v4 explicitly authorized macOS managed-host full access, separately detected from the existing workspace-bound v1–v3 modes. Host capability preflight verifies both inherited process identity and actual termination of a marked detached descendant before advertising support. Structured file tools remain offline, MCP is gateway-only, Skills remain digest-pinned, and cleanup failures fail closed.
 
+### Fixed
+
+- Classify strict Bot ACP MCP initialization, discovery and transport failures as typed, sanitized `-32010` startup errors rather than missing model credentials (`-32000`); use `-32011` for an unavailable model or empty catalog. Failed session setup preserves the previous session, cleans up attempted MCP clients, and allows retry without falsely prompting for login. Streamable HTTP resolves the matching SSE response without waiting for the stream to end.
+
 ## 0.2.2
 
 Fixes passive Y3 model discovery while retaining the native DevEco login and Pi 1.12.0 runtime.
