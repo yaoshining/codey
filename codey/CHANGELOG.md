@@ -4,6 +4,10 @@ Codey has its own [Semantic Versioning](https://semver.org/) independently of th
 
 ## Unreleased
 
+### Security
+
+- Update bundled production WebSocket and glob-matching dependencies (`ws` 8.23.4, `minimatch` 11.0.25, `@isaacs/nonrecursive-glob-match` 1.1.14, `brace-expansion` 5.1.6) to address upstream denial-of-service advisories; regenerate both locked dependency trees.
+
 ### Added
 
 - Strict Bot ACP v4 explicitly authorized macOS managed-host full access, separately detected from the existing workspace-bound v1–v3 modes. Host capability preflight verifies both inherited process identity and actual termination of a marked detached descendant before advertising support. Structured file tools remain offline, MCP is gateway-only, Skills remain digest-pinned, and cleanup failures fail closed.
