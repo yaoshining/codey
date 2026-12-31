@@ -1,6 +1,6 @@
 # Codey CLI
 
-`codey` starts this repository's Pi CLI with its own default user directory, `~/.codey/agent`. The wrapper preserves arguments, working directory, input, output, exit status and signals. It sets directory overrides and a private help-display marker for the child process. Only the root and authentication help printers have inherited source changes; package names, lockfiles and the runtime identity remain unchanged.
+`codey` starts this repository's Pi CLI with its own default user directory, `~/.codey/agent`. The wrapper preserves arguments, working directory, input, output, exit status and signals. It sets directory overrides and Codey branding for the child process. The launcher handles Codey self-update separately; Pi package names, lockfiles and runtime identity remain unchanged.
 
 `codey --help` and `codey auth --help` use the Codey command name and effective directory. Internal `APP_NAME` remains `pi`: the interactive interface, other subcommand help and OAuth may still display Pi. MCP's automatic choice between client metadata documents and dynamic client registration remains Pi's original behavior.
 
@@ -94,7 +94,18 @@ The command verifies the published 0.3.0 installer SHA-256 before unblocking tha
 
 The installers select the host architecture, verify `SHA256SUMS`, and smoke-test before switching the managed launchers. Release bundles are stored separately from source checkouts under `~/.local/share/codey/release-<commit>` (Unix) or `%LOCALAPPDATA%\Codey\release-<commit>` (Windows). Earlier releases and source revisions remain intact for rollback; user configuration and sessions are preserved. A missing platform or checksum fails closed; there is no source download fallback.
 
-To upgrade or roll back, download the installer for the desired release tag and supply its exact Codey version. Codey's version is independent of Pi; Pi's inherited `update` is not a Codey release updater.
+Starting with the first release that includes the self-updater, run it through the managed launcher:
+
+```text
+codey update --check  # Show current and latest Codey versions; no assets are downloaded
+codey update          # Verify and install a newer release, then switch the launcher
+```
+
+Self-update uses only the official `yaoshining/codey` stable GitHub release and the archive for your native platform. It verifies the installer and archive against `SHA256SUMS` and GitHub's asset digests, then reuses the installed platform installer to smoke-test before activation. It does not run the downloaded installer, use npm, update Pi, modify shell startup files or PATH, or touch settings, login data or sessions. Custom install and bin directories are inferred from the active launcher, not from environment overrides.
+
+An older latest release is never installed automatically. Source installations, development checkouts, unmanaged and inactive launchers, and `PI_OFFLINE=1` refuse self-update. Network, checksum, and smoke-test failures leave the selected release unchanged. The installer rejects concurrent writes to the same install root and checks that the active release has not changed since the update began. After an interruption, run `codey --version` to check whether activation completed. If a force-killed installer left `.codey-install.lock` in the install root, remove that lock only after confirming no Codey installer is running.
+
+For an intentional rollback, or to upgrade from an older Codey without self-update (including 0.3.0), download and verify the installer for the desired release tag and supply its exact Codey version. Use the same `CODEY_INSTALL_DIR` and `CODEY_BIN_DIR` when using custom locations. Codey's version is independent of Pi. To manage extensions or model catalogs, use `codey update-resources --help`; stock `pi update` is unchanged.
 
 Use these stable links on websites:
 
@@ -154,7 +165,7 @@ cd /path/to/project
 codey
 ```
 
-All Pi options remain available. Run `codey --help` for usage. `codey --version` and its compatibility alias `codey --codey-version` report the Codey version shown in the terminal. `codey --pi-version` reports the underlying Pi runtime version. For a published release, update using the exact version's release installer; source installations can also be updated using a new reviewed commit. Pi's inherited `update` command is not a Codey checkout updater. Prior checkouts remain available for rollback by rerunning the installer with their commit. The MCP OAuth identity remains compatible with Pi. `/bug` still reports to the upstream Pi project, and Pi runtime release notices refer to upstream releases.
+Run `codey --help` for usage. `codey --version` and its compatibility alias `codey --codey-version` report the Codey version shown in the terminal. `codey --pi-version` reports the underlying Pi runtime version. Update a source installation by rerunning its installer with a new reviewed commit. Prior checkouts remain available for rollback by rerunning the installer with their commit. The MCP OAuth identity remains compatible with Pi. `/bug` still reports to the upstream Pi project, and Pi runtime release notices refer to upstream releases.
 
 To uninstall, remove the `~/.local/bin/codey` and `~/.local/bin/codey-t3` symlinks and the Codey checkout directory, then remove the `# Codey CLI path` line and following export from the shell startup files. Pi's settings and any separately installed `pi` are unaffected.
 

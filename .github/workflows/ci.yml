@@ -32,7 +32,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends zsh
           fi
-          node --test codey/test/cli.test.mjs
+          node --test codey/test/cli.test.mjs codey/test/update.test.mjs
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -44,8 +44,10 @@ jobs:
       - name: Build
         run: npm run build:offline
 
-      - name: Test opt-in DevEco OAuth provider
-        run: node --import ./packages/coding-agent/src/experimental/source-resolver.ts --test codey/test/deveco-provider.test.mjs
+      - name: Test opt-in DevEco OAuth provider and Codey command routing
+        run: |
+          node --import ./packages/coding-agent/src/experimental/source-resolver.ts --test codey/test/deveco-provider.test.mjs
+          node --test --test-name-pattern='Codey main and auth help' codey/test/runtime.test.mjs
 
       # Previews are published for main, release tags and PRs from branches of this repo only (see preview-packages.yml).
       - name: Pack preview packages
@@ -159,7 +161,7 @@ jobs:
       - name: Test strict Bot on macOS Seatbelt
         run: |
           node --import ./packages/coding-agent/src/experimental/source-resolver.ts --test codey/sandbox/macos/bot-approval.test.mjs codey/sandbox/macos/host-managed.test.mjs
-          node --test codey/sandbox/bot-capabilities.test.mjs
+          node --test codey/sandbox/bot-capabilities.test.mjs codey/test/update.test.mjs
           python3 -u codey/sandbox/macos/strict-bot.integration.py codey/bin/codey
           python3 -u codey/sandbox/macos/strict-bot-writable.integration.py codey/bin/codey
           python3 -u codey/sandbox/macos/strict-bot-host.integration.py codey/bin/codey

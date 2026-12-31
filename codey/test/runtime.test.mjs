@@ -148,7 +148,7 @@ function run(context, args, options = {}) {
 		timeout: 60_000,
 	});
 	assert.ifError(result.error);
-	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.status, options.status ?? 0, result.stderr);
 	return result;
 }
 
@@ -243,6 +243,9 @@ test("Codey main and auth help show the effective path while stock Pi help stays
 	assert.doesNotMatch(help, /\/exit\b/);
 	assert.match(help, /--codey-version/);
 	assert.match(help, /--pi-version/);
+	assert.match(help, /codey update \[--check\]/);
+	assert.match(help, /codey update-resources/);
+	assert.doesNotMatch(help, /PI_SELF_UPDATE_COMMAND/);
 	assert.ok(help.includes(context.agent));
 	const exportPath = join(context.agent, "sessions/--path--/session.jsonl");
 	assert.ok(help.includes("'" + exportPath.replaceAll("'", "'\\''") + "'"), "export path must be shell quoted");
@@ -264,6 +267,10 @@ test("Codey main and auth help show the effective path while stock Pi help stays
 		assert.match(run(context, [command, "--help"]).stdout, usage);
 		assert.doesNotMatch(run(context, [command, "--help"], { command: "pi" }).stdout, usage);
 	}
+	assert.match(run(context, ["update", "--help"], { command: "pi" }).stdout, /Update pi only/);
+	assert.match(run(context, ["update-resources", "--help"]).stdout, /Update installed extensions or refresh model catalogs/);
+	assert.match(run(context, ["update-resources", "--self"], { status: 2 }).stderr, /Usage: codey update-resources/);
+	assert.match(run(context, ["--agent-dir", context.agent, "update", "--check"], { status: 2 }).stderr, /without preceding options/);
 	const originalAuth = run(context, ["auth", "--help"], { command: "pi" }).stdout;
 	assert.match(originalAuth, /  pi auth login/);
 	assert.ok(originalAuth.includes("Credentials are stored in ~/.pi/agent/auth.json."));

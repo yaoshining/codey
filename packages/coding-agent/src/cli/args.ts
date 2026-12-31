@@ -323,8 +323,9 @@ export function parseArgs(args: string[]): Args {
 export function printHelp(extensionFlags?: ExtensionFlag[], commandName?: string): void {
 	const codeyHelp = commandName !== undefined;
 	const helpName = commandName ?? APP_NAME;
-	const selfUpdateName = commandName ?? "pi";
-	const selfUpdateTarget = codeyHelp ? "the Pi runtime" : "pi";
+	const updateCommands = codeyHelp
+		? `  ${helpName} update [--check]       Check for or install an official Codey release\n  ${helpName} update-resources <target>  Update extensions or model catalogs`
+		: `  ${helpName} update [source|self|pi]   Update pi, extensions, or model catalogs`;
 	const sessionExample = codeyHelp
 		? `'${`${getAgentDir()}/sessions/--path--/session.jsonl`.replaceAll("'", "'\\''")}'`
 		: `~/${CONFIG_DIR_NAME}/agent/sessions/--path--/session.jsonl`;
@@ -354,7 +355,7 @@ ${chalk.bold("Commands:")}
   ${helpName} install <source> [-l]     Install extension source and add to settings
   ${helpName} remove <source> [-l]      Remove extension source from settings
   ${helpName} uninstall <source> [-l]   Alias for remove
-  ${helpName} update [source|self|pi]   Update ${selfUpdateTarget}, extensions, or model catalogs
+${updateCommands}
   ${helpName} list                      List installed extensions from settings
   ${helpName} config [-l]               Open TUI to enable/disable package resources (Tab switches scope)
   ${helpName} auth <command>            Log in or out, print credentials, or check provider readiness
@@ -536,8 +537,7 @@ ${chalk.bold("Environment Variables:")}
   AWS_REGION                       - AWS region for Amazon Bedrock (e.g., us-east-1)
   ${directoryVariables}
   PI_PACKAGE_DIR                   - Override package directory (for Nix/Guix store paths)
-  PI_OFFLINE                       - Disable startup network operations when set to 1/true/yes
-  PI_SELF_UPDATE_COMMAND           - Command ${selfUpdateName} update runs to update ${selfUpdateTarget} itself ({packageName}, {version}, {installSpec})
+  PI_OFFLINE                       - Disable startup network operations when set to 1/true/yes${codeyHelp ? "" : "\n  PI_SELF_UPDATE_COMMAND           - Command pi update runs to update pi itself ({packageName}, {version}, {installSpec})"}
   PI_SHARE_VIEWER_URL              - Base URL for /share command (default: https://pi.dev/session/)
 
 ${chalk.bold("Built-in Tool Names:")}

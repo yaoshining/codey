@@ -323,7 +323,9 @@ function getPackageCommandUsage(command: PackageCommand, commandName: string): s
 		case "remove":
 			return `${commandName} remove <source> [-l] [--approve|--no-approve]`;
 		case "update":
-			return `${commandName} update [source|self|pi] [--self|--extensions|--models|--all] [--extension <source>] [--approve|--no-approve] [--force]`;
+			return commandName === "codey"
+				? "codey update-resources <source|--extensions|--models|--extension <source>> [--approve|--no-approve]"
+				: `${commandName} update [source|self|pi] [--self|--extensions|--models|--all] [--extension <source>] [--approve|--no-approve] [--force]`;
 		case "list":
 			return `${commandName} list [--approve|--no-approve]`;
 	}
@@ -388,10 +390,17 @@ Examples:
 			return;
 
 		case "update":
+			if (commandName === "codey") {
+				console.log(`${chalk.bold("Usage:")}
+  ${getPackageCommandUsage("update", commandName)}
+
+Update installed extensions or refresh model catalogs. Use codey update for Codey itself.`);
+				return;
+			}
 			console.log(`${chalk.bold("Usage:")}
   ${getPackageCommandUsage("update", commandName)}
 
-Update pi, installed packages, or model catalogs.${commandName === APP_NAME ? "" : "\nUpdate this checkout by rerunning its installer with a reviewed revision."}
+Update pi, installed packages, or model catalogs.
 
 Options:
   --self                  Update pi only (default when no target is given)
@@ -1067,8 +1076,9 @@ export async function handlePackageCommand(
 	args: string[],
 	runtimeOptions: PackageCommandRuntimeOptions = {},
 ): Promise<boolean> {
-	const options = parsePackageCommand(args);
 	const commandName = runtimeOptions.commandName ?? APP_NAME;
+	const codeyResources = commandName === "codey" && args[0] === "update-resources";
+	const options = parsePackageCommand(codeyResources ? ["update", ...args.slice(1)] : args);
 	if (!options) {
 		return false;
 	}
@@ -1105,6 +1115,12 @@ export async function handlePackageCommand(
 		console.error(chalk.red(options.conflictingOptions));
 		console.error(chalk.dim(`Usage: ${getPackageCommandUsage(options.command, commandName)}`));
 		process.exitCode = 1;
+		return true;
+	}
+
+	if (codeyResources && (!options.updateTarget || updateTargetIncludesSelf(options.updateTarget) || options.force)) {
+		console.error(chalk.dim(`Usage: ${getPackageCommandUsage("update", commandName)}`));
+		process.exitCode = 2;
 		return true;
 	}
 

@@ -25,6 +25,8 @@ jobs:
         with:
           node-version: 22
           architecture: x64
+      - name: Exercise Codey self-update with local release fixtures
+        run: node --test codey/test/update.test.mjs
       - name: Exercise pinned installer and installed Windows entry points
         shell: pwsh
         run: |
