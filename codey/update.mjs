@@ -8,12 +8,16 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } fro
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+	getAsset, githubAssets, readReleaseChecksums, readReleaseText, releaseAssetSpecs, releasePlatforms,
+	releaseVersion, repository, stableVersion, validateWebsiteVersion, websiteAssets, websiteManifestUrl,
+} from "./release-assets.mjs";
 import { codeyVersion } from "./version.mjs";
 
-const repository = "https://github.com/yaoshining/codey";
 const latest = "https://api.github.com/repos/yaoshining/codey/releases/latest";
-const stable = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/;
-const sha256 = /^[0-9a-f]{64}$/;
+const latestPage = `${repository}/releases/latest`;
+const tagPath = "/yaoshining/codey/releases/tag/";
+const redirects = [301, 302, 303, 307, 308];
 const platform = `${process.platform}-${process.arch}`;
 const windows = process.platform === "win32";
 const checkout = fileURLToPath(new URL("../", import.meta.url));
@@ -47,21 +51,15 @@ export async function runUpdateCli(args, launcher, request = fetch) {
 
 async function update(launcher, check, request, signal) {
 	const host = { aarch64: "arm64", arm64: "arm64", x86_64: "x64", amd64: "x64", x64: "x64" }[machine().toLowerCase()];
-	if (!["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"].includes(platform) || host !== process.arch) {
+	if (!releasePlatforms.includes(platform) || host !== process.arch) {
 		throw new Error(`Unsupported release platform or non-native Node.js (${platform}, host ${machine()}).`);
 	}
 	const install = managedInstall(launcher);
 	if (/^(?:1|true|yes)$/i.test(process.env.PI_OFFLINE?.trim() ?? "")) throw new Error("Update disabled by PI_OFFLINE.");
 	if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") throw new Error("Update requires TLS certificate verification.");
 
-	const metadata = await get(request, latest, signal, { api: true });
-	const release = JSON.parse(await readText(metadata, 2 * 1024 * 1024));
-	const tag = release?.tag_name;
-	const version = typeof tag === "string" && tag.startsWith("codey-v") ? tag.slice(7) : "";
-	if (!stable.test(version) || release.draft !== false || release.prerelease !== false ||
-		typeof release.published_at !== "string" || !Number.isFinite(Date.parse(release.published_at))) {
-		throw new Error("GitHub did not return a published stable Codey release (codey-vMAJOR.MINOR.PATCH).");
-	}
+	const lookup = await lookupRelease(request, signal);
+	const { version } = lookup;
 	console.log(`Current Codey: ${codeyVersion}; latest official release: ${version}.`);
 	const comparison = compareVersions(version, codeyVersion);
 	if (comparison < 0) throw new Error("Refusing to downgrade Codey. For an intentional rollback, use the installer for the exact release tag.");
@@ -69,30 +67,44 @@ async function update(launcher, check, request, signal) {
 		console.log("Codey is already up to date.");
 		return;
 	}
-	const installer = windows ? "Install-Codey.ps1" : "install-release.sh";
-	const archive = `codey-${version}-${platform}.tar.gz`;
-	const sums = asset(release, "SHA256SUMS", 64 * 1024);
-	const script = asset(release, installer, 1024 * 1024);
-	const bundle = asset(release, archive, 1024 * 1024 * 1024);
+	const specs = releaseAssetSpecs(version, [platform]);
 	if (check) {
-		console.log("Update available. Run codey update to download, verify and install it.");
+		if (lookup.kind === "api") {
+			githubAssets(lookup.release, specs);
+			console.log("Update available. Run codey update to download, verify and install it.");
+		} else {
+			console.log(`Update available. GitHub API is rate-limited; this check confirmed the version, not the install assets. ${lookup.retry}`);
+		}
 		return;
 	}
 
+	let assets;
+	if (lookup.kind === "api") {
+		assets = githubAssets(lookup.release, specs);
+	} else {
+		try {
+			assets = websiteAssets(lookup.manifest);
+		} catch (error) {
+			throw new Error(`${error.message} No update installed while GitHub API is rate-limited. ${lookup.retry}`);
+		}
+	}
+	const [sums, ...checksummed] = assets;
+	const selected = checksummed.filter((entry) => specs.some(([name]) => entry.name === name));
+	const [, bundle] = selected;
 	const temp = await mkdtemp(join(realpathSync(tmpdir()), "codey-update-"));
 	try {
-		const manifest = await readText(await get(request, sums.url, signal), sums.size, sums.digest);
-		for (const entry of [script, bundle]) {
-			const lines = manifest.split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter((fields) => fields[1] === entry.name);
-			if (lines.length !== 1 || lines[0].length !== 2 || lines[0][0] !== entry.digest) {
-				throw new Error(`Missing, duplicate or mismatched SHA256SUMS entry for ${entry.name}.`);
-			}
-			await download(request, entry, join(temp, entry.name), signal);
+		try {
+			// On the fallback, the whole checksum list must agree with CI's proof.
+			await readReleaseChecksums(request, sums, checksummed, signal);
+			for (const entry of selected) await download(request, entry, join(temp, entry.name), signal);
+		} catch (error) {
+			if (lookup.kind === "api") throw error;
+			throw new Error(`${error.message} No update installed while GitHub API is rate-limited. ${lookup.retry}`);
 		}
 		const payload = join(temp, "payload");
 		await mkdir(payload);
 		const system32 = windows ? join(process.env.SystemRoot ?? "C:\\Windows", "System32") : undefined;
-		await run(windows ? join(system32, "tar.exe") : "tar", ["-xzf", join(temp, archive), "-C", payload], temp, signal);
+		await run(windows ? join(system32, "tar.exe") : "tar", ["-xzf", join(temp, bundle.name), "-C", payload], temp, signal);
 		const next = releaseMarker(payload, version);
 
 		// Reuse the *installed* platform installer. It verifies the authenticated
@@ -122,7 +134,7 @@ async function update(launcher, check, request, signal) {
 function managedInstall(launcher) {
 	const source = new Error("Self-update requires the active installer-managed Codey release. For source/dev builds, update the reviewed checkout yourself or install a published release separately.");
 	try {
-		if (!launcher || !stable.test(codeyVersion) || lstatSync(join(checkout, ".git"), { throwIfNoEntry: false })) throw source;
+		if (!launcher || !stableVersion.test(codeyVersion) || lstatSync(join(checkout, ".git"), { throwIfNoEntry: false })) throw source;
 		const { revision } = releaseMarker(checkout, codeyVersion);
 		// Windows may expose the very same directory through a short 8.3 path.
 		const active = windows ? realpathSync.native(checkout) : realpathSync(checkout);
@@ -167,55 +179,90 @@ function compareVersions(target, current) {
 	return 0;
 }
 
-function asset(release, name, limit) {
-	const url = `${repository}/releases/download/${release.tag_name}/${name}`;
-	const matches = Array.isArray(release.assets) ? release.assets.filter((entry) => entry?.name === name) : [];
-	const entry = matches[0];
-	if (matches.length !== 1 || entry.state !== "uploaded" || entry.browser_download_url !== url ||
-		!Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > limit ||
-		typeof entry.digest !== "string" || !entry.digest.startsWith("sha256:") || !sha256.test(entry.digest.slice(7))) {
-		throw new Error(`Missing or invalid official release asset: ${name}.`);
+async function lookupRelease(request, signal) {
+	const metadata = await request(latest, { redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+		headers: { "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
+	if (metadata.status === 200 && metadata.body) {
+		const release = JSON.parse(await readReleaseText(metadata, 2 * 1024 * 1024));
+		const version = releaseVersion(release?.tag_name);
+		if (!version || release.draft !== false || release.prerelease !== false ||
+			typeof release.published_at !== "string" || !Number.isFinite(Date.parse(release.published_at))) {
+			throw new Error("GitHub did not return a published stable Codey release (codey-vMAJOR.MINOR.PATCH).");
+		}
+		return { kind: "api", release, version };
 	}
-	return { name, url, size: entry.size, digest: entry.digest.slice(7) };
+	const retry = await rateLimitRetry(metadata, signal);
+	if (!retry) {
+		throw new Error(`GitHub release lookup failed (HTTP ${metadata.status}). ${metadata.status === 404 ? "No published release was found; try again after a release is published." : "Try again later."}`);
+	}
+	try {
+		const manifest = await corroborateLatest(request, signal);
+		return { kind: "website", manifest, version: manifest.version, retry };
+	} catch (error) {
+		throw new Error(`GitHub API is rate-limited (HTTP ${metadata.status}). ${error.message} ${retry}`);
+	}
 }
 
-async function get(request, url, signal, { api = false } = {}) {
-	const deadline = AbortSignal.any([signal, AbortSignal.timeout(api ? 30_000 : 10 * 60_000)]);
-	for (let redirects = 0; ; redirects++) {
-		const response = await request(url, { redirect: "manual", signal: deadline, headers: api ? {
-			"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-		} : undefined });
-		if (response.status === 200 && response.body) return response;
+async function rateLimitRetry(response, signal) {
+	if (![403, 429].includes(response.status)) {
 		await response.body?.cancel();
-		const location = response.headers.get("location");
-		if (api || redirects >= 3 || ![301, 302, 303, 307, 308].includes(response.status) || !location) {
-			throw new Error(`GitHub ${api ? "release lookup" : "asset download"} failed (HTTP ${response.status}).`);
-		}
-		const next = new URL(location, url);
-		if (!["https://release-assets.githubusercontent.com", "https://objects.githubusercontent.com"].includes(next.origin) || next.username || next.password) {
-			throw new Error("Refusing a release asset redirect outside GitHub's HTTPS asset hosts.");
-		}
-		url = next.href;
+		return;
 	}
+	const remainingZero = response.headers.get("x-ratelimit-remaining") === "0";
+	const retryAfter = response.headers.get("retry-after") ?? "";
+	const seconds = /^\d{1,10}$/.test(retryAfter) ? Number(retryAfter) : undefined;
+	const retryDate = new Date(retryAfter);
+	const hasRetryDate = retryDate.toUTCString() === retryAfter && Number.isFinite(retryDate.getTime());
+	let message;
+	try {
+		if (response.body) message = JSON.parse(await readReleaseText(response, 64 * 1024))?.message;
+	} catch {
+		// Some proxies send no JSON. Require explicit throttling headers in that case.
+	}
+	signal.throwIfAborted();
+	const limited = typeof message === "string" && /^(?:API rate limit exceeded|You have exceeded a secondary rate limit)\b/i.test(message);
+	const headersIndicateLimit = (remainingZero && typeof message !== "string") ||
+		(response.status === 429 && (remainingZero || seconds !== undefined || hasRetryDate));
+	if (!limited && !headersIndicateLimit) return;
+	if (seconds !== undefined) return `Try codey update again in ${seconds} seconds (GitHub Retry-After).`;
+	if (hasRetryDate) return `Try codey update again after ${retryDate.toISOString()} (GitHub Retry-After).`;
+	const reset = response.headers.get("x-ratelimit-reset") ?? "";
+	const resetDate = new Date(/^\d{1,12}$/.test(reset) ? Number(reset) * 1000 : NaN);
+	if (remainingZero && Number.isFinite(resetDate.getTime())) {
+		return `Try codey update again after ${resetDate.toISOString()} (GitHub API rate limit reset).`;
+	}
+	return "Try codey update again later, when the GitHub API limit clears.";
 }
 
-async function readText(response, limit, digest) {
-	const chunks = [];
-	let bytes = 0;
-	for await (const chunk of response.body) {
-		bytes += chunk.length;
-		if (bytes > limit) throw new Error("GitHub response exceeds its expected size.");
-		chunks.push(chunk);
+async function corroborateLatest(request, signal) {
+	const options = { redirect: "manual", cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) };
+	const page = await request(latestPage, options);
+	await page.body?.cancel();
+	const location = page.headers.get("location") ?? "";
+	const prefix = location.startsWith("https://github.com") ? `https://github.com${tagPath}` : tagPath;
+	// Check the raw redirect, not a URL normalized across path segments or encoded characters.
+	// Never follow it; only the exact official tag can corroborate the website.
+	const version = redirects.includes(page.status) && location.startsWith(prefix) && releaseVersion(location.slice(prefix.length));
+	if (!version) throw new Error("GitHub latest did not redirect to an official stable Codey release tag.");
+	const response = await request(websiteManifestUrl, options);
+	if (response.status !== 200 || !response.body) {
+		await response.body?.cancel();
+		throw new Error(`Official website version lookup failed (HTTP ${response.status}).`);
 	}
-	const data = Buffer.concat(chunks, bytes);
-	if (digest && (bytes !== limit || createHash("sha256").update(data).digest("hex") !== digest)) {
-		throw new Error("SHA256SUMS checksum or size mismatch.");
+	const text = await readReleaseText(response, 2 * 1024 * 1024);
+	let value;
+	try {
+		value = JSON.parse(text);
+	} catch {
+		throw new Error("Invalid website version manifest: expected JSON.");
 	}
-	return data.toString("utf8");
+	const manifest = validateWebsiteVersion(value);
+	if (manifest.version !== version) throw new Error("GitHub latest and the official website report different Codey releases.");
+	return manifest;
 }
 
 async function download(request, entry, path, signal) {
-	const response = await get(request, entry.url, signal);
+	const response = await getAsset(request, entry.url, signal);
 	const hash = createHash("sha256");
 	let size = 0;
 	await pipeline(response.body, new Transform({

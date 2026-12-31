@@ -32,6 +32,9 @@ const archive = `codey-${version}-${platform}.tar.gz`;
 const releases = "https://github.com/yaoshining/codey/releases";
 const assetBase = `${releases}/download/codey-v${version}`;
 const latest = "https://api.github.com/repos/yaoshining/codey/releases/latest";
+const latestPage = `${releases}/latest`;
+const website = "https://codey.softeehub.com/version.json";
+const primaryLimit = { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1798721380" }, message: "API rate limit exceeded for 192.0.2.1." };
 const cdn = "https://release-assets.githubusercontent.com/fixture/signed-download?fixture=1";
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -48,6 +51,8 @@ function fixture(t, { failSmoke = false, markerVersion = version } = {}) {
 	const next = join(install, `release-${newRev}`);
 	const calls = join(root, "requests");
 	const runner = join(root, "update-fixture.mjs");
+	const transport = join(root, "fetch-fixture.mjs");
+	const bashEnv = join(root, "mock-bash-env");
 	const profile = join(home, ".bashrc");
 	const codeyAgent = join(home, "codey-agent-fixture");
 	const piAgent = join(home, "pi-agent-fixture");
@@ -74,7 +79,7 @@ function fixture(t, { failSmoke = false, markerVersion = version } = {}) {
 	function payload(dir, releaseVersion, revision, broken, manifestVersion) {
 		const base = join(dir, "codey");
 		mkdirSync(join(base, "bin"), { recursive: true });
-		for (const name of ["install.sh", "install.ps1", "release-bundle.mjs", "update.mjs", "windows-bootstrap.mjs", "windows.mjs", "bin/codey"]) {
+		for (const name of ["install.sh", "install.ps1", "release-bundle.mjs", "release-assets.mjs", "update.mjs", "windows-bootstrap.mjs", "windows.mjs", "bin/codey"]) {
 			copyFileSync(join(code, name), join(base, name));
 		}
 		writeFileSync(join(base, "version.mjs"), `export const codeyVersion = ${JSON.stringify(releaseVersion)};\n`);
@@ -131,22 +136,41 @@ assert.equal(${broken}, false, "fixture smoke failed");\n`);
 	}
 	releaseFixture();
 	const launcher = windows ? bootstrap : entry;
-	writeFileSync(runner, `import assert from "node:assert/strict";
+	writeFileSync(runner, `import "./fetch-fixture.mjs";
+import { runUpdateCli } from ${JSON.stringify(pathToFileURL(join(active, "codey/update.mjs")).href)};
+process.exitCode = await runUpdateCli(process.argv.slice(2), ${JSON.stringify(launcher)});
+`);
+	writeFileSync(transport, `import assert from "node:assert/strict";
 import { appendFileSync, readFileSync, renameSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { runUpdateCli } from ${JSON.stringify(pathToFileURL(join(active, "codey/update.mjs")).href)};
 const files = ${JSON.stringify(assets)};
 const latest = ${JSON.stringify(latest)}, base = ${JSON.stringify(assetBase)}, cdn = ${JSON.stringify(cdn)};
+const page = ${JSON.stringify(latestPage)}, website = ${JSON.stringify(website)};
 const archive = ${JSON.stringify(archive)};
-process.exitCode = await runUpdateCli(process.argv.slice(2), ${JSON.stringify(launcher)}, (url, options) => {
+globalThis.fetch = (url, options) => {
 	assert.equal(options.redirect, "manual");
 	appendFileSync(${JSON.stringify(calls)}, url + "\\n");
 	if (url === latest) {
 		assert.equal(options.headers.Accept, "application/vnd.github+json");
+		assert.ok(!new Headers(options.headers).has("Authorization"));
+		if (process.env.MOCK_API) {
+			const { status, headers, message } = JSON.parse(process.env.MOCK_API);
+			return new Response(message === undefined ? null : JSON.stringify({ message }), { status, headers });
+		}
 		if (process.env.MOCK_HTTP) return new Response(null, { status: 503 });
 		return new Response(readFileSync(join(files, "latest.json")));
 	}
 	assert.equal(options.headers, undefined);
+	if (url === page) {
+		assert.equal(options.cache, "no-store");
+		const { status, location } = JSON.parse(process.env.MOCK_PAGE);
+		return new Response(null, { status, headers: location ? { Location: location } : undefined });
+	}
+	if (url === website) {
+		assert.equal(options.cache, "no-store");
+		if (process.env.MOCK_SITE_REDIRECT) return Response.redirect(process.env.MOCK_SITE_REDIRECT);
+		return new Response(readFileSync(join(files, "website.json")));
+	}
 	if (url === base + "/" + archive) return Response.redirect(process.env.MOCK_REDIRECT || cdn);
 	if (url === cdn) {
 		if (process.env.MOCK_INTERRUPT) {
@@ -173,14 +197,51 @@ process.exitCode = await runUpdateCli(process.argv.slice(2), ${JSON.stringify(la
 	const name = url.slice(base.length + 1);
 	assert.ok(url.startsWith(base) && ["SHA256SUMS", ${JSON.stringify(installer)}].includes(name), "Unexpected HTTP request: " + url);
 	return new Response(readFileSync(join(files, name)));
-});
+};
 `);
+	const transportUrl = pathToFileURL(transport).href;
+	if (!windows) {
+		// The Unix launcher clears NODE_OPTIONS. Preload the mock at its final
+		// exec handoff without changing any of the installed files.
+		writeFileSync(bashEnv, `exec() {
+	if [[ "$1" == node ]]; then
+		shift
+		builtin exec "$MOCK_NODE" --import "$MOCK_FETCH" "$@"
+	fi
+	builtin exec "$@"
+}
+`);
+	}
+	const launch = (useAlias, args, vars) => {
+		const command = useAlias ? alias : entry;
+		return windows ? spawnSync(env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${command}" ${args.join(" ")}"`], {
+			env: { ...env, ...vars }, cwd: home, encoding: "utf8", timeout: fixtureTimeout, windowsVerbatimArguments: true,
+		}) : run(bash, [command, ...args], vars);
+	};
 	return { install, active, next, assets, releaseFixture, current, runner, env, installPrevious,
-		launch: (useAlias, ...args) => {
-			const command = useAlias ? alias : entry;
-			return windows ? spawnSync(env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${command}" ${args.join(" ")}"`], {
-				env: { ...env, PI_OFFLINE: "1" }, cwd: home, encoding: "utf8", timeout: fixtureTimeout, windowsVerbatimArguments: true,
-			}) : run(bash, [command, ...args], { PI_OFFLINE: "1" });
+		launch: (useAlias, ...args) => launch(useAlias, args, { PI_OFFLINE: "1" }),
+		fallback: (args, { api = primaryLimit, page = {}, manifest = {}, env: overrides = {}, useAlias = false } = {}) => {
+			const value = { version, piVersion: "1.12.0", tag: `codey-v${version}`, publishedAt: release.published_at, ...manifest };
+			writeFileSync(join(assets, "website.json"), JSON.stringify(value));
+			rmSync(calls, { force: true });
+			return launch(useAlias, ["update", ...args], {
+				...(windows ? { NODE_OPTIONS: `--import=${transportUrl}` } : {
+					BASH_ENV: bashEnv, MOCK_NODE: process.execPath, MOCK_FETCH: transportUrl,
+				}),
+				MOCK_API: JSON.stringify(api), MOCK_PAGE: JSON.stringify({ status: 302, location: `${releases}/tag/${value.tag}`, ...page }),
+				...overrides,
+			});
+		},
+		completeProof: () => {
+			const names = ["Install-Codey.ps1", "install-release.sh",
+				...["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"].map((p) => `codey-${version}-${p}.tar.gz`)];
+			const entries = names.map((name) => {
+				const bytes = [installer, archive].includes(name) ? readFileSync(join(assets, name)) : Buffer.from(name);
+				return { name, size: bytes.length, sha256: hash(bytes) };
+			});
+			const sums = Buffer.from(entries.map(({ name, sha256 }) => `${sha256}  ${name}\n`).join(""));
+			writeFileSync(join(assets, "SHA256SUMS"), sums);
+			return { format: "codey-release-assets-v1", assets: [...entries, { name: "SHA256SUMS", size: sums.length, sha256: hash(sums) }] };
 		},
 		requests: () => existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [],
 		update: (args = [], vars = {}) => run(process.execPath, [runner, ...args], {
@@ -297,6 +358,113 @@ test("untrusted redirects, bad checksum manifests and tampered assets never acti
 	assert.equal(f.current(), f.active);
 	assert.ok(!existsSync(f.next));
 	f.unchanged();
+});
+
+// The self-updater added in #110 must work behind a shared GitHub API quota.
+test("installed codey update confirms the same version on primary and secondary rate limits, including a legacy manifest", (t) => {
+	const f = fixture(t);
+	const tag = `codey-v${codeyVersion}`;
+	const manifest = { version: codeyVersion, tag };
+	for (const api of [primaryLimit, { status: 403, headers: { "x-ratelimit-remaining": "0" } },
+		{ status: 403, message: "You have exceeded a secondary rate limit. Please try again later." },
+		{ status: 429, message: "Too Many Requests", headers: { "retry-after": "60" } }]) {
+		assert.match(success(f.fallback([], { api, manifest })), /already up to date/);
+		assert.deepEqual(f.requests(), [latest, latestPage, website]);
+	}
+	const options = { manifest, page: { location: `/yaoshining/codey/releases/tag/${tag}` }, useAlias: true };
+	assert.match(success(f.fallback(["--check"], options)), /already up to date/);
+	assert.deepEqual(f.requests(), [latest, latestPage, website]);
+	assert.equal(f.current(), f.active);
+	f.unchanged();
+});
+
+test("a bare or non-rate-limit API rejection never enters the fallback", (t) => {
+	const f = fixture(t);
+	for (const api of [{ status: 403 }, { status: 403, message: "Resource not accessible by integration", headers: primaryLimit.headers },
+		{ status: 403, headers: { "retry-after": "60" } }, { status: 429 }, { status: 404 }, { status: 302, headers: { location: latestPage } }]) {
+		failure(f.fallback(["--check"], { api }), new RegExp(`GitHub release lookup failed \\(HTTP ${api.status}\\)`));
+		assert.deepEqual(f.requests(), [latest]);
+	}
+	failure(f.fallback([], { env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" } }), /requires TLS certificate verification/);
+	assert.deepEqual(f.requests(), []);
+	assert.equal(f.current(), f.active);
+});
+
+test("fallback does not follow redirects or accept unpublished, stale, or malformed version metadata", (t) => {
+	const f = fixture(t);
+	const tag = `codey-v${version}`;
+	for (const location of [`https://github.com/another/codey/releases/tag/${tag}`, `http://github.com/yaoshining/codey/releases/tag/${tag}`,
+		`https://github.com:443/yaoshining/codey/releases/tag/${tag}`, `https://user@github.com/yaoshining/codey/releases/tag/${tag}`,
+		`https://github.com.evil.invalid/yaoshining/codey/releases/tag/${tag}`, `//github.com/yaoshining/codey/releases/tag/${tag}`,
+		`${releases}/tag/${tag}?`, `${releases}/tag/${tag}#`, `${releases}/tag/${tag}%0a`, `${releases}/tag/${tag}-rc.1`,
+		`${releases}/tag/${tag}/../${tag}`, `${releases}/tag/v${version}`, "https://github.com/yaoshining/codey/releases", null]) {
+		failure(f.fallback([], { page: { location } }), /did not redirect to an official stable Codey release tag.*2026-12-31T12:49:40.000Z/);
+		assert.deepEqual(f.requests(), [latest, latestPage]);
+	}
+	failure(f.fallback([], { page: { status: 404 } }), /did not redirect to an official stable Codey release tag/);
+	assert.deepEqual(f.requests(), [latest, latestPage]);
+	const location = `${releases}/tag/${tag}`;
+	failure(f.fallback(["--check"], { page: { location }, manifest: { version: codeyVersion, tag: `codey-v${codeyVersion}` } }), /report different Codey releases/);
+	assert.deepEqual(f.requests(), [latest, latestPage, website]);
+	failure(f.fallback([], { page: { location }, manifest: { tag: `codey-v${codeyVersion}` } }), /Invalid website version manifest/);
+	assert.deepEqual(f.requests(), [latest, latestPage, website]);
+	failure(f.fallback([], { manifest: { version: "0.0.0", tag: "codey-v0.0.0" } }), /Refusing to downgrade/);
+	failure(f.fallback([], { env: { MOCK_SITE_REDIRECT: "https://example.invalid/version.json" } }), /website version lookup failed \(HTTP 302\)/);
+	assert.deepEqual(f.requests(), [latest, latestPage, website]);
+	assert.equal(f.current(), f.active);
+});
+
+test("fallback --check reports a newer legacy version but install requires complete asset proof", (t) => {
+	const f = fixture(t);
+	assert.match(success(f.fallback(["--check"])), /Update available.*confirmed the version, not the install assets/);
+	assert.deepEqual(f.requests(), [latest, latestPage, website]);
+	const complete = f.completeProof();
+	const [first, ...rest] = complete.assets;
+	for (const releaseAssets of [undefined, { ...complete, format: "future-proof" }, { ...complete, assets: rest },
+		{ ...complete, assets: [...rest, rest[0]] }, { ...complete, assets: [{ ...first, sha256: null }, ...rest] },
+		{ ...complete, assets: [{ ...first, size: -1 }, ...rest] },
+		{ ...complete, assets: [{ ...first, url: "https://example.invalid/installer" }, ...rest] }]) {
+		failure(f.fallback([], { manifest: { releaseAssets } }), /website release asset proof.*2026-12-31T12:49:40.000Z/);
+		assert.deepEqual(f.requests(), [latest, latestPage, website]);
+	}
+	failure(f.fallback([], { api: { status: 429, headers: { "retry-after": "60" } } }), /in 60 seconds \(GitHub Retry-After\)/);
+	assert.deepEqual(f.requests(), [latest, latestPage, website]);
+	assert.equal(f.current(), f.active);
+	assert.ok(!existsSync(f.next));
+	f.unchanged();
+});
+
+test("installed codey update cross-checks the full CI proof before activating a fallback release", (t) => {
+	const f = fixture(t);
+	const complete = f.completeProof();
+	const sums = join(f.assets, "SHA256SUMS");
+	const unmodified = readFileSync(sums, "utf8");
+	const manifest = { releaseAssets: complete };
+	writeFileSync(sums, "g" + unmodified.slice(1));
+	failure(f.fallback([], { manifest }), /SHA256SUMS checksum or size mismatch.*GitHub API rate limit reset/);
+	assert.deepEqual(f.requests(), [latest, latestPage, website, `${assetBase}/SHA256SUMS`]);
+	writeFileSync(sums, unmodified);
+	// Even a digest for the other platform's installer must agree with SHA256SUMS.
+	const other = windows ? "install-release.sh" : "Install-Codey.ps1";
+	const differentProof = { ...complete, assets: complete.assets.map((entry) => entry.name === other ? { ...entry, sha256: "0".repeat(64) } : entry) };
+	failure(f.fallback([], { manifest: { releaseAssets: differentProof } }), /mismatched SHA256SUMS entry/);
+	assert.deepEqual(f.requests(), [latest, latestPage, website, `${assetBase}/SHA256SUMS`]);
+	const path = join(f.assets, archive);
+	const clean = readFileSync(path);
+	const changed = Buffer.from(clean);
+	changed[0] ^= 1;
+	writeFileSync(path, changed);
+	failure(f.fallback([], { manifest }), /Checksum or size mismatch/);
+	assert.equal(f.current(), f.active);
+	assert.ok(!existsSync(f.next));
+	writeFileSync(path, clean);
+	assert.match(success(f.fallback([], { manifest })), /Updated Codey from .* to .*\./);
+	assert.deepEqual(f.requests(), [latest, latestPage, website, `${assetBase}/SHA256SUMS`, `${assetBase}/${installer}`, `${assetBase}/${archive}`, cdn]);
+	assert.equal(f.current(), f.next);
+	f.unchanged();
+	success(f.installPrevious());
+	assert.equal(f.current(), f.active);
+	assert.ok(existsSync(f.next));
 });
 
 test("manifest and smoke failures preserve the old release", (t) => {

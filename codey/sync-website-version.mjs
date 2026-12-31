@@ -1,15 +1,17 @@
 // Synchronize the published, immutable Codey release manifest to the static website.
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
+import {
+  assetProofFormat, githubAssets, readReleaseChecksums, releaseAssetSpecs, releaseVersion,
+  stableVersion, validateWebsiteVersion, websiteAssets, websiteManifestUrl,
+} from "./release-assets.mjs";
 
 const source = "/repos/yaoshining/codey";
 const target = "/repos/yaoshining/codey-website/contents/public/version.json";
-const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const platforms = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"];
-const site = "https://codey.softeehub.com";
+const site = new URL(websiteManifestUrl).origin;
 
 export function compareVersions(a, b) {
-  if (!stable.test(a) || !stable.test(b)) throw new Error("Not a stable semantic version");
+  if (!stableVersion.test(a) || !stableVersion.test(b)) throw new Error("Not a stable semantic version");
   const left = a.split(".").map(BigInt);
   const right = b.split(".").map(BigInt);
   for (let i = 0; i < 3; i++) {
@@ -18,23 +20,20 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-export function manifestFromRelease(release, codeyVersion, piVersion) {
+export async function manifestFromRelease(release, codeyVersion, piVersion, requestAssets = fetch) {
   const tag = release.tag_name;
-  if (release.draft !== false || release.prerelease !== false || typeof tag !== "string" ||
-      !tag.startsWith("codey-v") || !stable.test(tag.slice(7)) ||
-      tag !== `codey-v${codeyVersion}` || !stable.test(piVersion) ||
+  if (release.draft !== false || release.prerelease !== false || !codeyVersion || releaseVersion(tag) !== codeyVersion ||
+      typeof piVersion !== "string" || !stableVersion.test(piVersion) ||
       typeof release.published_at !== "string" || !Number.isFinite(Date.parse(release.published_at))) {
     throw new Error("Latest release is not a verified stable Codey release");
   }
-  const expected = [...platforms.map((platform) => `codey-${codeyVersion}-${platform}.tar.gz`),
-    "install-release.sh", "Install-Codey.ps1", "SHA256SUMS"];
-  for (const name of expected) {
-    const assets = release.assets.filter((asset) => asset.name === name);
-    if (assets.length !== 1 || assets[0].state !== "uploaded" || assets[0].size <= 0) {
-      throw new Error(`Missing complete release asset: ${name}`);
-    }
-  }
-  return { version: codeyVersion, piVersion, tag, publishedAt: release.published_at };
+  const assets = githubAssets(release, releaseAssetSpecs(codeyVersion));
+  const [sums, ...entries] = assets;
+  // The publish job creates SHA256SUMS from the files it uploads. Authenticate
+  // those exact bytes with GitHub's API digest and compare every published asset.
+  await readReleaseChecksums(requestAssets, sums, entries, AbortSignal.timeout(30_000));
+  return { version: codeyVersion, piVersion, tag, publishedAt: release.published_at,
+    releaseAssets: { format: assetProofFormat, assets: assets.map(({ name, size, digest }) => ({ name, size, sha256: digest })) } };
 }
 
 // Preserve all released sections, excluding only the authoring preamble.
@@ -58,7 +57,7 @@ function parseReleaseSections(content, latest) {
     const heading = /^ {0,3}##[ \t]+(.+?)\s*$/.exec(lines[i]);
     if (!heading) continue;
     const version = heading[1];
-    if (!stable.test(version) || (versions.length && compareVersions(versions.at(-1), version) <= 0)) {
+    if (!stableVersion.test(version) || (versions.length && compareVersions(versions.at(-1), version) <= 0)) {
       throw new Error("Changelog must contain unique, descending stable releases");
     }
     versions.push(version);
@@ -99,12 +98,8 @@ function decodeContent(file) {
 }
 
 function validateManifest(value) {
-  if (!value || typeof value !== "object" || typeof value.version !== "string" ||
-      !stable.test(value.version) || typeof value.piVersion !== "string" ||
-      !stable.test(value.piVersion) || value.tag !== `codey-v${value.version}` ||
-      typeof value.publishedAt !== "string" || !Number.isFinite(Date.parse(value.publishedAt))) {
-    throw new Error("Invalid website version manifest");
-  }
+  validateWebsiteVersion(value);
+  if (value.releaseAssets !== undefined) websiteAssets(value);
   if (value.changelog !== undefined) {
     const parsed = releaseChangelog(value.changelog?.markdown, value.version);
     const versions = value.changelog.versions;
@@ -119,13 +114,20 @@ function validateManifest(value) {
 
 function sameManifest(a, b) {
   return a.version === b.version && a.piVersion === b.piVersion && a.tag === b.tag &&
-    a.publishedAt === b.publishedAt && a.changelog?.sha256 === b.changelog?.sha256;
+    a.publishedAt === b.publishedAt && a.changelog?.sha256 === b.changelog?.sha256 && sameAssetProof(a, b);
+}
+
+function sameAssetProof(a, b) {
+  if (!a.releaseAssets || !b.releaseAssets) return a.releaseAssets === b.releaseAssets;
+  const other = websiteAssets(b);
+  return websiteAssets(a).every(({ name, size, digest }, index) =>
+    name === other[index].name && size === other[index].size && digest === other[index].digest);
 }
 
 /** Read the *current* latest release, never the triggering tag or an untrusted payload. */
-export async function readLatest(request) {
+export async function readLatest(request, requestAssets = fetch) {
   const release = await request(`${source}/releases/latest`);
-  if (typeof release.tag_name !== "string" || !/^codey-v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(release.tag_name)) {
+  if (!releaseVersion(release?.tag_name)) {
     throw new Error("Latest release tag is not a stable Codey tag");
   }
   const ref = encodeURIComponent(release.tag_name);
@@ -137,14 +139,14 @@ export async function readLatest(request) {
   const version = /^export const codeyVersion = "([0-9.]+)";\s*$/.exec(decodeContent(versionFile))?.[1];
   const piVersion = JSON.parse(decodeContent(piFile)).version;
   if (!version) throw new Error("Release tag has no matching version");
-  return { ...manifestFromRelease(release, version, piVersion),
-    changelog: releaseChangelog(decodeContent(notesFile), version) };
+  const changelog = releaseChangelog(decodeContent(notesFile), version);
+  return { ...await manifestFromRelease(release, version, piVersion, requestAssets), changelog };
 }
 
 /** Update version and all release notes atomically in one manifest commit. */
-export async function syncWebsite(sourceRequest, websiteRequest) {
+export async function syncWebsite(sourceRequest, websiteRequest, requestAssets = fetch) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const manifest = await readLatest(sourceRequest);
+    const manifest = await readLatest(sourceRequest, requestAssets);
     const file = await websiteRequest(`${target}?ref=main`);
     const previous = validateManifest(JSON.parse(decodeContent(file)));
     const order = compareVersions(manifest.version, previous.version);
@@ -159,6 +161,9 @@ export async function syncWebsite(sourceRequest, websiteRequest) {
       if (order === 0 && previous.changelog.sha256 !== manifest.changelog.sha256) {
         throw new Error("Refusing to change notes for the existing immutable release");
       }
+    }
+    if (order === 0 && previous.releaseAssets !== undefined && !sameAssetProof(manifest, previous)) {
+      throw new Error("Refusing to change asset proof for the existing immutable release");
     }
     if (sameManifest(manifest, previous)) return { manifest, changed: false };
     if (typeof file.sha !== "string" || !/^[a-f0-9]{40}$/.test(file.sha)) throw new Error("Missing website blob SHA");
@@ -203,7 +208,7 @@ function githubRequest(token) {
 async function verifyDeployment(manifest) {
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
-      const response = await fetch(`${site}/version.json`, { signal: AbortSignal.timeout(15_000), redirect: "error" });
+      const response = await fetch(websiteManifestUrl, { signal: AbortSignal.timeout(15_000), redirect: "error" });
       if (response.ok && /\bno-store\b/i.test(response.headers.get("cache-control") || "") &&
           sameManifest(validateManifest(await response.json()), manifest)) {
         const page = await fetch(`${site}/install/`, { signal: AbortSignal.timeout(15_000), redirect: "error" });
