@@ -15,6 +15,9 @@ import { codeyVersion } from "../version.mjs";
 
 const code = fileURLToPath(new URL("../", import.meta.url));
 const windows = process.platform === "win32";
+// Windows CI cold PowerShell startup plus native installer smoke can exceed 25s.
+// Keep fixture children bounded without terminating a healthy slow activation.
+const fixtureTimeout = windows ? 120_000 : 25_000;
 const platform = `${process.platform}-${process.arch}`;
 const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
 const tar = windows ? join(system32, "tar.exe") : "tar";
@@ -66,7 +69,7 @@ function fixture(t, { failSmoke = false, markerVersion = version } = {}) {
 		CODEY_INSTALL_DIR: install, CODEY_BIN_DIR: bin, CODEY_CODING_AGENT_DIR: codeyAgent, PI_CODING_AGENT_DIR: piAgent,
 	};
 	const run = (file, args, vars = {}) => spawnSync(file, args, {
-		env: { ...env, ...vars }, cwd: home, encoding: "utf8", timeout: 25_000,
+		env: { ...env, ...vars }, cwd: home, encoding: "utf8", timeout: fixtureTimeout,
 	});
 	function payload(dir, releaseVersion, revision, broken, manifestVersion) {
 		const base = join(dir, "codey");
@@ -176,7 +179,7 @@ process.exitCode = await runUpdateCli(process.argv.slice(2), ${JSON.stringify(la
 		launch: (useAlias, ...args) => {
 			const command = useAlias ? alias : entry;
 			return windows ? spawnSync(env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${command}" ${args.join(" ")}"`], {
-				env: { ...env, PI_OFFLINE: "1" }, cwd: home, encoding: "utf8", timeout: 25_000, windowsVerbatimArguments: true,
+				env: { ...env, PI_OFFLINE: "1" }, cwd: home, encoding: "utf8", timeout: fixtureTimeout, windowsVerbatimArguments: true,
 			}) : run(bash, [command, ...args], { PI_OFFLINE: "1" });
 		},
 		requests: () => existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [],
