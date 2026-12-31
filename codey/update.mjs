@@ -124,14 +124,17 @@ function managedInstall(launcher) {
 	try {
 		if (!launcher || !stable.test(codeyVersion) || lstatSync(join(checkout, ".git"), { throwIfNoEntry: false })) throw source;
 		const { revision } = releaseMarker(checkout, codeyVersion);
-		const active = realpathSync(checkout);
+		// Windows may expose the very same directory through a short 8.3 path.
+		const active = windows ? realpathSync.native(checkout) : realpathSync(checkout);
 		if (basename(active) !== `release-${revision}`) throw source;
-		const bin = realpathSync(dirname(resolve(launcher)));
+		const binPath = dirname(resolve(launcher));
+		const bin = windows ? realpathSync.native(binPath) : realpathSync(binPath);
 		if (windows) {
 			if (basename(launcher) !== "codey-bootstrap.mjs") throw source;
 			const pointer = JSON.parse(readFileSync(join(bin, ".codey-current.json"), "utf8"));
 			if (pointer.format !== "codey-install-v1" || typeof pointer.checkout !== "string" ||
-				!isAbsolute(pointer.checkout) || relative(pointer.checkout, active) !== "") throw source;
+				!isAbsolute(pointer.checkout) || lstatSync(pointer.checkout).isSymbolicLink() ||
+				relative(realpathSync.native(pointer.checkout), active) !== "") throw source;
 		} else {
 			const name = basename(launcher);
 			if (name !== "codey" && name !== "codey-t3") throw source;

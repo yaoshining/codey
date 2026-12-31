@@ -33,7 +33,8 @@ const cdn = "https://release-assets.githubusercontent.com/fixture/signed-downloa
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function fixture(t, { failSmoke = false, markerVersion = version } = {}) {
-	const root = mkdtempSync(join(realpathSync(tmpdir()), "codey-update-test-"));
+	// PowerShell stores a long canonical path even when the runner supplies an 8.3 TEMP alias.
+	const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "codey-update-test-")));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const home = join(root, "fake home");
 	const install = join(root, "custom install #");
@@ -218,7 +219,7 @@ test("managed self-update checks without assets, then verifies, smoke-tests and 
 	assert.ok(output.includes(`Updated Codey from ${codeyVersion} to ${version}.`));
 	assert.ok(output.includes(`Rollback: verify and run the ${codeyVersion} installer from ${releases}/tag/codey-v${codeyVersion}`));
 	assert.equal(f.current(), f.next);
-	if (windows) assert.equal(realpathSync(join(f.next, "node_modules/codey-fixture")), join(f.next, "codey"));
+	if (windows) assert.equal(realpathSync.native(join(f.next, "node_modules/codey-fixture")), realpathSync.native(join(f.next, "codey")));
 	assert.deepEqual(f.requests(), [latest, latest, `${assetBase}/SHA256SUMS`, `${assetBase}/${installer}`, `${assetBase}/${archive}`, cdn]);
 	f.unchanged();
 	assert.ok(!existsSync(join(f.install, ".codey-install.lock")));
