@@ -2,7 +2,10 @@
 
 Codey has its own [Semantic Versioning](https://semver.org/) independently of the embedded Pi runtime. `codey --version` displays the Codey version; `codey --pi-version` displays the pinned Pi version. Releases use `codey-vMAJOR.MINOR.PATCH` tags. Increment PATCH for compatible fixes, MINOR for meaningful new capabilities (including incompatible changes while 0.x), and MAJOR for stable breaking changes. Update `codey/version.mjs` and this changelog together before tagging. Never overwrite a released tag or asset.
 
-## Unreleased
+Unreleased
+----------
+
+## 0.4.0
 
 ### Added
 
